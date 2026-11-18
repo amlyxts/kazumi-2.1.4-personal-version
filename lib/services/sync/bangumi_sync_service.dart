@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
-import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_sync_merger.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -190,14 +189,9 @@ class BangumiSyncService extends ChangeNotifier {
                 !nsfwIds.contains(local.bangumiItem.id)) {
               continue;
             }
-            final detail =
-                await BangumiApi.getBangumiInfoByIDAuth(local.bangumiItem.id);
-            await GStorage.putCollectible(CollectedBangumi(
-              detail ?? local.bangumiItem,
-              local.time,
-              local.type,
-              section: 1,
-            ));
+            // [my重构] 取详情+构造里番区条目走共享 _adultSectionCollectible
+            await GStorage.putCollectible(
+                await _adultSectionCollectible(local));
             await GStorage.appendCollectChange(
               bangumiId: local.bangumiItem.id,
               action: 2,
@@ -292,15 +286,19 @@ class BangumiSyncService extends ChangeNotifier {
       BangumiLocalMutation mutation, Set<int> nsfwIds) async {
     final id = mutation.collectible.bangumiItem.id;
     if (!nsfwIds.contains(id)) return mutation;
-    BangumiItem item = mutation.collectible.bangumiItem;
-    try {
-      final detail = await BangumiApi.getBangumiInfoByIDAuth(id);
-      if (detail != null) item = detail;
-    } catch (_) {}
     return BangumiLocalMutation(
-      collectible: CollectedBangumi(item, mutation.collectible.time,
-          mutation.collectible.type, section: 1),
+      collectible: await _adultSectionCollectible(mutation.collectible),
       changeAction: mutation.changeAction,
     );
+  }
+
+  /// [my重构] nsfw 归区公共帮手 — 自愈循环与 _patchNsfwMutation 重复的
+  /// "认证取详情 + 构造 section=1 条目"统一。getBangumiInfoByIDAuth
+  /// 内部吞错恒返 null (不抛), 失败回退脱敏原条目。
+  Future<CollectedBangumi> _adultSectionCollectible(
+      CollectedBangumi c) async {
+    final detail = await BangumiApi.getBangumiInfoByIDAuth(c.bangumiItem.id);
+    return CollectedBangumi(detail ?? c.bangumiItem, c.time, c.type,
+        section: 1);
   }
 }

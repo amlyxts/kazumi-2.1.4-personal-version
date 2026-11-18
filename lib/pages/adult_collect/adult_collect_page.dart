@@ -319,15 +319,8 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       }
       if (hasBareTail.hasMatch(keep.bangumiItem.name.trim()) &&
           keep.bangumiItem.name != bgmName) {
-        final old = keep.bangumiItem;
-        final item = BangumiItem(
-          id: old.id, type: old.type, name: bgmName, nameCn: bgmName,
-          summary: old.summary, airDate: old.airDate,
-          airWeekday: old.airWeekday, rank: old.rank, images: old.images,
-          tags: old.tags, alias: old.alias, ratingScore: old.ratingScore,
-          votes: old.votes, votesCount: old.votesCount, info: old.info,
-          metaTags: old.metaTags, interest: old.interest,
-        );
+        // [my重构] 改名副本走共享 _renamedItem (沿用 metaTags/interest)
+        final item = _renamedItem(keep.bangumiItem, bgmName);
         await GStorage.putCollectible(
             CollectedBangumi(item, keep.time, keep.type, section: 1));
         renamed++;
@@ -336,6 +329,32 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     _collectController.loadCollectibles();
     if (mounted) setState(() {});
     KazumiDialog.showToast(message: '按映射合并 $merged 条, 去角标改名 $renamed 条');
+  }
+
+  /// [my重构] 条目改名副本 — 按映射合并与作品化迁移两处重复的"按新名
+  /// 构造 BangumiItem 副本"。keepExtras=false 时 metaTags/interest 复位
+  /// 默认 (对齐迁移线原有行为, 不吞旧值)。
+  BangumiItem _renamedItem(BangumiItem old, String name,
+      {bool keepExtras = true}) {
+    return BangumiItem(
+      id: old.id,
+      type: old.type,
+      name: name,
+      nameCn: name,
+      summary: old.summary,
+      airDate: old.airDate,
+      airWeekday: old.airWeekday,
+      rank: old.rank,
+      images: old.images,
+      tags: old.tags,
+      alias: old.alias,
+      ratingScore: old.ratingScore,
+      votes: old.votes,
+      votesCount: old.votesCount,
+      info: old.info,
+      metaTags: keepExtras ? old.metaTags : const [],
+      interest: keepExtras ? old.interest : null,
+    );
   }
 
   /// [my新增] 解析 bgm 同步目标 id: 真实 bgm 条目用自身 id; 源直连条目
@@ -507,24 +526,10 @@ class _AdultCollectPageState extends State<AdultCollectPage>
                     : item.name;
                 final cleanName = SeriesDetector.namingName(currentName);
                 if (cleanName != currentName && cleanName.length >= 2) {
+                  // [my重构] 改名副本走共享 _renamedItem (metaTags/
+                  // interest 复位默认, 沿用迁移线原行为)
                   await _collectController.updateLocalCollect(
-                    BangumiItem(
-                      id: item.id,
-                      type: item.type,
-                      name: cleanName,
-                      nameCn: cleanName,
-                      summary: item.summary,
-                      airDate: item.airDate,
-                      airWeekday: item.airWeekday,
-                      rank: item.rank,
-                      images: item.images,
-                      tags: item.tags,
-                      alias: item.alias,
-                      ratingScore: item.ratingScore,
-                      votes: item.votes,
-                      votesCount: item.votesCount,
-                      info: item.info,
-                    ),
+                    _renamedItem(item, cleanName, keepExtras: false),
                   );
                   cleaned++;
                 }

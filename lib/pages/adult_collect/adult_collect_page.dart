@@ -607,12 +607,11 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     var merged = 0, renamed = 0;
     final hasBareTail = RegExp(r'[\s　]+\d+$');
     for (final e in byBgm.entries) {
+      // [my重构] 字段读取走共享 mapBgmId/mapName (各处映射解析收口)
       final m = map.values.firstWhere(
-          (v) => (v['bgmId'] as num?)?.toInt() == e.key,
+          (v) => BgmWebService.mapBgmId(v) == e.key,
           orElse: () => const {});
-      final bgmName = ((m['nameCn'] as String?) ?? '').isNotEmpty
-          ? m['nameCn'] as String
-          : (m['name'] as String? ?? '');
+      final bgmName = BgmWebService.mapName(m);
       if (bgmName.isEmpty) continue;
       final list = e.value;
       CollectedBangumi keep;
@@ -655,7 +654,8 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     if (!CollectSectionRepair.isDirectSourceItem(item)) return item.id;
     final assoc = BgmWebService.loadMap()[item.id.toString()];
     if (assoc == null) return null;
-    return (assoc['bgmId'] as num?)?.toInt();
+    // [my重构] 字段读取走共享 mapBgmId (各处映射解析收口)
+    return BgmWebService.mapBgmId(assoc);
   }
 
   Future<void> _changeType(BangumiItem item, CollectType type) async {    if (type == CollectType.none) {

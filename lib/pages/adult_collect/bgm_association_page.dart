@@ -35,8 +35,8 @@ class _BgmAssociationPageState extends State<BgmAssociationPage> {
         <(String, Map<String, dynamic>, String, String?)>[];
     map.forEach((key, v) {
       final local = localById[key];
-      final bgmName =
-          ((v['nameCn'] as String?) ?? '').isNotEmpty ? v['nameCn'] as String : (v['name'] as String? ?? '?');
+      // [my重构] 字段读取走共享 mapName (各处映射解析收口)
+      final bgmName = BgmWebService.mapName(v, fallback: '?');
       final localName = local == null
           ? null
           : (local.bangumiItem.nameCn.isNotEmpty
@@ -121,7 +121,7 @@ class _BgmAssociationPageState extends State<BgmAssociationPage> {
                     itemCount: rows.length,
                     itemBuilder: (context, index) {
                       final (key, v, bgmName, localName) = rows[index];
-                      final bgmId = (v['bgmId'] as num?)?.toInt() ?? 0;
+                      final bgmId = BgmWebService.mapBgmId(v) ?? 0;
                       final score = v['score'];
                       final cover = (v['coverUrl'] as String?) ?? '';
                       return ListTile(

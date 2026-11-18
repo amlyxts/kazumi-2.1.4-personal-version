@@ -412,6 +412,16 @@ class BgmWebService {
     saveMap();
   }
 
+  /// [my重构] 映射条目字段读取收口 — 解除页/合并逻辑/同步寻址各处重复
+  /// 的 '(v['x'] as T?)' 动态类型解析统一走这两个读法。
+  static int? mapBgmId(Map<String, dynamic> v) => (v['bgmId'] as num?)?.toInt();
+
+  /// 展示名: 中文名优先, 空则回退日文原名 (fallback 兜底占位)。
+  static String mapName(Map<String, dynamic> v, {String fallback = ''}) =>
+      ((v['nameCn'] as String?) ?? '').isNotEmpty
+          ? v['nameCn'] as String
+          : (v['name'] as String? ?? fallback);
+
   /// [my重构] 认证详情 → 关联入库收口 — 源直连收藏流/自动匹配/手动确认
   /// 三处调用点重复的字段拼装统一走此帮手。bgmId 显式传参 (与调用方的
   /// 判定值严格一致, 不依赖响应体回传 id)。

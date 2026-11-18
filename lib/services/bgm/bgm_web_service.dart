@@ -1,8 +1,10 @@
 // [my新增] bgm.tv 网页搜索服务 — 里番收藏 bgm 关联的自动找 ID 通道。
 //
 // 背景: bgm API 搜索端点对 nsfw 条目硬过滤 (合规, 认证无效, 实测搜索/
-// 收藏列表双端一致), 但网页版登录态搜索放行 — 用用户提供的网页 cookie
-// 模仿浏览器搜索, 按 ID 直取端点拉全量元数据 (按 ID 未认证即放行, 实测)。
+// 收藏列表双端一致), 但网页版登录态搜索放行。传输层分派 (单一入口在
+// search): Windows 走 app 内嵌 WebView, 其余平台走系统 curl + 手动贴的
+// cookie (bgm 边缘按 TLS/HTTP 指纹拦 dart 栈)。详情按 ID 直取须带认证
+// token, 未认证一律 404 (见 BangumiApi.getBangumiInfoByIDAuth)。
 //
 // 解析 = bgm 网页搜索是服务端渲染 HTML, 结构稳定多年:
 //   多结果: <li id="item_{id}" class="item"> 内含 <a href="/subject/{id}" title="名">
@@ -26,21 +28,7 @@ class BgmWebSubject {
 class BgmWebService {
   BgmWebService._();
 
-
-  static bool get isConfigured => _cookie.isNotEmpty;
-
   // —— [my新增] 自动登录 (bgm 表单 POST, 验证码默认不触发) ——
-
-  /// 会话探针: 当前 cookie 是否有效 (搜一个常用词看有无结果块)。
-  static Future<bool> cookieValid() async {
-    if (_cookie.isEmpty) return false;
-    try {
-      final subjects = await search('bangumi');
-      return subjects.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
-  }
 
   /// 表单登录: GET /login (formhash + cookie jar) → POST /FollowTheRabbit。
   /// bgm 2026-11 起登录必带验证码 (captcha_challenge_field 必填): 首轮
@@ -73,7 +61,7 @@ class BgmWebService {
           '';
       if (formhash.isEmpty) {
         throw Exception(
-            'bgm 登录页不可达 (HTTP ${lr.statusCode}, 疑似限流, 请稍后再试)');
+            'bgm 登录失败: 登录页不可达 (HTTP ${lr.statusCode}, 疑似限流, 请稍后再试)');
       }
       // 2) 取验证码图 → OCR (每轮新图)
       final captchaUrl =
@@ -82,13 +70,13 @@ class BgmWebService {
       KazumiLogger().i(
           'BgmLogin: captcha HTTP ${ir.statusCode} ${ir.bytes.length}B');
       if (ir.statusCode != 200 || ir.bytes.isEmpty) {
-        throw Exception('bgm 验证码获取失败 (HTTP ${ir.statusCode})');
+        throw Exception('bgm 登录失败: 验证码获取失败 (HTTP ${ir.statusCode})');
       }
       final captchaAnswer = await CaptchaOcrService.solve(ir.bytes);
       KazumiLogger().i(
           'BgmLogin: OCR result=${captchaAnswer == null ? "null" : captchaAnswer}');
       if (captchaAnswer == null || captchaAnswer.trim().isEmpty) {
-        throw Exception('bgm 登录验证码识别失败 (检查 OCR 渠道配置)');
+        throw Exception('bgm 登录失败: 验证码识别失败 (检查 OCR 渠道配置)');
       }
       // 3) POST /FollowTheRabbit
       final fields = <String, String>{
@@ -118,7 +106,7 @@ class BgmWebService {
           'BgmLogin: attempt $attempt failed (HTTP ${pr.statusCode}) err=$errText');
     }
     throw Exception(
-        '登录失败: 5 次尝试后仍未成功 (bgm 对非浏览器指纹强制验证码; 请改用手动贴 cookie: F12 → 网络 → 复制 Cookie 头)');
+        'bgm 登录失败: 5 次尝试后仍未成功 (bgm 对非浏览器指纹强制验证码; 请改用手动贴 cookie: F12 → 网络 → 复制 Cookie 头)');
   }
 
   /// [核心] 使用前自动检查: cookie 空/失效 → 用存储的账号自动重登。
@@ -160,6 +148,8 @@ class BgmWebService {
   // —— [my新增] curl 传输层 — bgm 边缘按 TLS/HTTP 指纹拦 dart 栈
   // (实测同 UA/代理/参数: dart HttpClient 400, 系统 curl 200; 与
   // direct_search 的 CF 拦截同型, 系统 curl 走 Schannel 指纹可过)。
+  // [my重构] 现仅两条路径使用: 非 Windows 平台的 search 与 webLogin
+  // (Windows 搜索/删除已全量走 WebView, 见上方传输层分派说明)。
   static String? get _curlExe {
     final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final exe = '$root\\System32\\curl.exe';

@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
@@ -409,6 +410,19 @@ class BgmWebService {
     final m = loadMap();
     m.remove(collectKey);
     saveMap();
+  }
+
+  /// [my重构] 认证详情 → 关联入库收口 — 源直连收藏流/自动匹配/手动确认
+  /// 三处调用点重复的字段拼装统一走此帮手。bgmId 显式传参 (与调用方的
+  /// 判定值严格一致, 不依赖响应体回传 id)。
+  static void associateFromInfo(
+      String collectKey, int bgmId, BangumiItem info) {
+    associate(collectKey,
+        bgmId: bgmId,
+        nameCn: info.nameCn,
+        name: info.name,
+        score: info.ratingScore,
+        coverUrl: info.images['large'] ?? info.images['common'] ?? '');
   }
 }
 

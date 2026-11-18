@@ -1086,12 +1086,9 @@ class _DirectSearchPageState extends State<DirectSearchPage>
     // 本身无真实 bgm id, 里番页改分类/删除的 bgm 同步按此映射寻址
     final entry = _collectedEntryFor(card);
     if (entry != null) {
-      BgmWebService.associate(entry.bangumiItem.id.toString(),
-          bgmId: bgmId,
-          nameCn: info.nameCn,
-          name: info.name,
-          score: info.ratingScore,
-          coverUrl: info.images['large'] ?? info.images['common'] ?? '');
+      // [my重构] 字段拼装走共享 associateFromInfo (三处调用点收口)
+      BgmWebService.associateFromInfo(
+          entry.bangumiItem.id.toString(), bgmId, info);
     }
   }
 
@@ -1117,8 +1114,6 @@ class _DirectSearchPageState extends State<DirectSearchPage>
       return null;
     }
   }
-
-
 
   /// [my新增] 收藏即作品 (混合方案, 依据 T1 实测): 先走现成取集链路
   /// 拿观看页播放列表, 按"相邻标题公共前缀相似度"判定系列/单集 —

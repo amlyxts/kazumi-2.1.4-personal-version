@@ -402,12 +402,8 @@ class _AdultCollectPageState extends State<AdultCollectPage>
                                     final info = await BangumiApi
                                         .getBangumiInfoByIDAuth(best.id);
                                     if (info != null) {
-                                      BgmWebService.associate(key,
-                                          bgmId: best.id,
-                                          nameCn: info.nameCn,
-                                          name: info.name,
-                                          score: info.ratingScore,
-                                          coverUrl: (info.images['large'] ?? info.images['common'] ?? ''));
+                                      BgmWebService.associateFromInfo(
+                                          key, best.id, info);
                                       done++;
                                       // [my新增] 同步收藏状态到 bgm 账号
                                       // (存量收藏批量补上传; type=0 跳过)
@@ -465,15 +461,10 @@ class _AdultCollectPageState extends State<AdultCollectPage>
                                   final info = await BangumiApi
                                       .getBangumiInfoByIDAuth(picked);
                                   if (info == null) continue;
-                                  BgmWebService.associate(
+                                  BgmWebService.associateFromInfo(
                                       c.bangumiItem.id.toString(),
-                                      bgmId: picked,
-                                      nameCn: info.nameCn,
-                                      name: info.name,
-                                      score: info.ratingScore,
-                                      coverUrl: (info.images['large'] ??
-                                          info.images['common'] ??
-                                          ''));
+                                      picked,
+                                      info);
                                   manualDone++;
                                   if (c.type != 0 &&
                                       token.trim().isNotEmpty) {

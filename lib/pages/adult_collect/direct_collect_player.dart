@@ -60,6 +60,9 @@ class DirectCollectPlayer {
       // 之后播放/历史/收藏均按作品归一。类型沿用被升级条目。
       BangumiItem playItem = item;
       if (entry.type != 0) {
+        // 升级前快照 (升级会删兄弟条目, 升级后列表已刷不回旧键归属)
+        final snapshot =
+            List<CollectedBangumi>.of(inject<CollectController>().collectibles);
         final (status, upgradedItem, _) = await SeriesDetector.upgradeToSeries(
           pluginName: plugin!.name,
           item: item,
@@ -69,10 +72,18 @@ class DirectCollectPlayer {
               .addCollectLocalOnly(it, type: t, section: 1),
           delete: (it) =>
               inject<CollectController>().deleteCollectLocalOnly(it),
-          all: inject<CollectController>().collectibles,
+          all: snapshot,
         );
         if (status == SeriesDetector.seriesUpgradeCreated) {
           playItem = upgradedItem;
+          // [my新增] 系列升级换 id 后迁移 bgm 关联 (防关联键失效: 封面
+          // 回退源站图 + bgm 同步寻址断裂); 旧键 = 原条目 + 被合并兄弟
+          final removedIds = <int>{item.id};
+          for (final sibling in SeriesDetector.findSameSeriesSiblings(
+              upgradedItem, snapshot)) {
+            removedIds.add(sibling.bangumiItem.id);
+          }
+          migrateAssociationsAfterUpgrade(upgradedItem, removedIds);
         }
       }
       // 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集, 旧单集条目=
@@ -100,6 +111,32 @@ class DirectCollectPlayer {
       KazumiLogger().w('DirectCollectPlayer: play failed', error: error);
       KazumiDialog.showToast(message: '获取播放列表失败，请重试');
     });
+  }
+
+  /// [my新增] 系列升级换 id 后的 bgm 关联迁移 — upgradeToSeries 生成的
+  /// 作品条目用新哈希 id (插件名+锚点), 原单集条目 (及被合并删除的兄弟)
+  /// 的 adultBgmMap 关联键随之失效: 不迁移则封面回退源站图、改分类/删除
+  /// 的 bgm 同步寻址断裂。旧键关联搬到新键 (同作品语义等价); 继承序:
+  /// 新键已有关联 (收藏流已建/重放) 优先保留, 否则拾第一个旧键。
+  static void migrateAssociationsAfterUpgrade(
+      BangumiItem seriesItem, Iterable<int> oldIds) {
+    final map = BgmWebService.loadMap();
+    final newKey = seriesItem.id.toString();
+    final staleKeys = <String>[];
+    for (final oldId in oldIds) {
+      final key = oldId.toString();
+      if (key == newKey) continue;
+      if (map.containsKey(key)) staleKeys.add(key);
+    }
+    if (staleKeys.isEmpty) return;
+    final heir = map[newKey] ?? map[staleKeys.first];
+    for (final key in staleKeys) {
+      map.remove(key);
+    }
+    map[newKey] = heir!;
+    BgmWebService.saveMap();
+    KazumiLogger().i(
+        'DirectCollectPlayer: bgm association rekeyed -> $newKey (${staleKeys.length} stale key(s) removed)');
   }
 
   /// 按条目 id 找库内收藏原件: 先按 id 直查 (哈希 id 条目, 历史页进详情

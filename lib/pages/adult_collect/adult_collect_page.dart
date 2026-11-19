@@ -489,10 +489,16 @@ class _AdultCollectPageState extends State<AdultCollectPage>
                 upgraded++;
                 merged += mergedCount;
                 doneIds.add(item.id);
+                // [my新增] 升级换 id → 迁移 bgm 关联键 (旧键 = 原条目 +
+                // 被合并兄弟; suppressLoads 区间内列表未刷, 仍含旧条目)
+                final removedIds = <int>{item.id};
                 for (final sibling in SeriesDetector.findSameSeriesSiblings(
                     upgradedItem, _collectController.collectibles)) {
                   doneIds.add(sibling.bangumiItem.id);
+                  removedIds.add(sibling.bangumiItem.id);
                 }
+                DirectCollectPlayer.migrateAssociationsAfterUpgrade(
+                    upgradedItem, removedIds);
                 continue;
               }
               if (status == SeriesDetector.seriesUpgradeUnchanged) {
@@ -619,10 +625,16 @@ class _AdultCollectPageState extends State<AdultCollectPage>
               );
               if (status == SeriesDetector.seriesUpgradeCreated) {
                 merged += mergedCount;
+                doneIds.add(item.id);
+                // [my新增] 升级换 id → 迁移 bgm 关联键 (同迁移按钮收口)
+                final removedIds = <int>{item.id};
                 for (final sibling in SeriesDetector.findSameSeriesSiblings(
                     upgradedItem, _collectController.collectibles)) {
                   doneIds.add(sibling.bangumiItem.id);
+                  removedIds.add(sibling.bangumiItem.id);
                 }
+                DirectCollectPlayer.migrateAssociationsAfterUpgrade(
+                    upgradedItem, removedIds);
               }
               KazumiLogger().i(
                   'AdultCollect: update check id=${item.id} status=$status merged=$mergedCount');

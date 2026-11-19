@@ -1,0 +1,131 @@
+import 'package:flutter_modular/flutter_modular.dart';
+import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/collect/collect_module.dart';
+import 'package:kazumi/pages/collect/collect_controller.dart';
+import 'package:kazumi/pages/direct_search/series_detector.dart';
+import 'package:kazumi/pages/video/video_playback_args.dart';
+import 'package:kazumi/plugins/plugins.dart';
+import 'package:kazumi/plugins/plugins_controller.dart';
+import 'package:kazumi/bean/dialog/dialog_helper.dart';
+import 'package:kazumi/services/bgm/bgm_web_service.dart';
+import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/utils/device.dart';
+
+// [my新增·问题3] 里番直连收藏播放链 — 原 adult_collect_page._open 的
+// "plugin 同域匹配 → 取播放列表 → 惰性升级 → 跳播放页"整段抽出为公共
+// 方法: 收藏页直接点卡与详情页"开始观看"(直连场景) 两处共用。
+// entry 必须传库内原件 (info=收藏内嵌播放页地址; 惰性升级依赖其
+// id/类型), 不接受展示副本。
+class DirectCollectPlayer {
+  DirectCollectPlayer._();
+
+  /// 直连播放: 匹配与收藏站点同域的规则源 → 取线路 → 旧格式惰性升级
+  /// (upgradeToSeries+合并同作品) → 跳播放页 (与源搜索同款交互)。
+  static Future<void> play({
+    required KazumiDialogController dialogs,
+    required CollectedBangumi entry,
+  }) async {
+    final item = entry.bangumiItem;
+    final src = item.info.trim();
+    if (src.isEmpty) {
+      // 旧收藏 (info 落库前收的) 或跨设备来的: 指引用户去源直连页重收
+      KazumiDialog.showToast(message: '此收藏缺播放地址, 请从源直连浏览页重新收藏');
+      return;
+    }
+    final plugins = inject<PluginsController>().pluginList;
+    final siteHost = Uri.tryParse(src)?.host ?? '';
+    Plugin? plugin;
+    for (final p in plugins) {
+      if ((Uri.tryParse(p.baseUrl)?.host ?? '') == siteHost) {
+        plugin = p;
+        break;
+      }
+    }
+    if (plugin == null) {
+      KazumiDialog.showToast(message: '未找到与收藏站点同域的规则源');
+      return;
+    }
+    if (dialogs.isRunning) return;
+    await dialogs.run((task) async {
+      final roads = await task.loading(
+        message: '正在获取播放列表',
+        barrierDismissible: isDesktop(),
+        action: () => plugin!.queryChapterRoads(src),
+      );
+      if (roads.isEmpty) {
+        throw Exception('未获取到播放线路');
+      }
+      // 旧格式条目惰性升级: 打开时取到播放列表并判定为系列 →
+      // 把该条目改写为作品条目 (id/名称/锚点), 并合并同作品的其他旧收藏;
+      // 之后播放/历史/收藏均按作品归一。类型沿用被升级条目。
+      BangumiItem playItem = item;
+      if (entry.type != 0) {
+        final (status, upgradedItem, _) = await SeriesDetector.upgradeToSeries(
+          pluginName: plugin!.name,
+          item: item,
+          roads: roads,
+          type: entry.type,
+          add: (it, t) => inject<CollectController>()
+              .addCollectLocalOnly(it, type: t, section: 1),
+          delete: (it) =>
+              inject<CollectController>().deleteCollectLocalOnly(it),
+          all: inject<CollectController>().collectibles,
+        );
+        if (status == SeriesDetector.seriesUpgradeCreated) {
+          playItem = upgradedItem;
+        }
+      }
+      // 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集, 旧单集条目=
+      // 所收的那集); 有历史时播放页自动恢复上次看到的集数
+      var startRoad = 0;
+      int? startEpisode;
+      final roadIndex = roads.indexWhere((r) => r.data.contains(src));
+      if (roadIndex >= 0) {
+        startRoad = roadIndex;
+        startEpisode = roads[roadIndex].data.lastIndexOf(src) + 1;
+      }
+      task.withContext((context) => context.pushNamed(
+            '/video/',
+            arguments: OnlineVideoPlaybackArgs(
+              bangumiItem: playItem,
+              plugin: plugin!,
+              title: playItem.nameCn.isNotEmpty ? playItem.nameCn : playItem.name,
+              src: src,
+              roads: roads,
+              startEpisode: startEpisode,
+              startRoad: startRoad,
+            ),
+          ));
+    }, onError: (error, stackTrace) {
+      KazumiLogger().w('DirectCollectPlayer: play failed', error: error);
+      KazumiDialog.showToast(message: '获取播放列表失败，请重试');
+    });
+  }
+
+  /// 按条目 id 找库内收藏原件: 先按 id 直查 (哈希 id 条目, 历史页进详情
+  /// 的场景); 查不到再按 adultBgmMap 反查 (详情页注入条目只带 bgm id,
+  /// 原件哈希 id 在映射键里)。多单集映射同一 bgm 时优先 info 与详情页
+  /// 一致的条目 (锚点/集数对齐)。
+  static CollectedBangumi? entryById(int id, {String preferInfo = ''}) {
+    final collectibles = inject<CollectController>().collectibles;
+    for (final c in collectibles) {
+      if (c.bangumiItem.id == id) return c;
+    }
+    final map = BgmWebService.loadMap();
+    CollectedBangumi? fallback;
+    for (final e in map.entries) {
+      if (BgmWebService.mapBgmId(e.value) != id) continue;
+      final keyId = int.tryParse(e.key);
+      if (keyId == null) continue;
+      for (final c in collectibles) {
+        if (c.bangumiItem.id != keyId) continue;
+        if (preferInfo.isNotEmpty &&
+            c.bangumiItem.info.trim() == preferInfo) {
+          return c;
+        }
+        fallback ??= c;
+      }
+    }
+    return fallback;
+  }
+}

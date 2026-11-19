@@ -18,7 +18,7 @@ import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/pages/history/history_controller.dart';
 import 'package:kazumi/pages/adult_collect/adult_random_pick_sheet.dart';
-import 'package:kazumi/pages/video/video_playback_args.dart';
+import 'package:kazumi/pages/adult_collect/direct_collect_player.dart';
 import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/pages/collect/collect_library_view.dart';
@@ -62,9 +62,12 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     }();
   }
 
-  /// 卡片点击: 匹配 bgm 开条目页 (同追番); 未匹配凭收藏内嵌的播放地址
-  /// (BangumiItem.info = 播放页 URL, 收藏时随库落 WebDAV) 直接恢复播放 —
-  /// 跨设备收藏也能从收藏页一键播。
+  /// 卡片点击: 真实 bgm 条目 (同 id 在表番区) 开条目页 (同追番);
+  /// [my新增·问题3] 已做 bgm 映射关联的直连条目也开详情页 (bgm API 未
+  /// 认证对 nsfw 404, 调用方用 getBangumiInfoByIDAuth 预取全量后注入,
+  /// info_page 的未认证拉取对 nsfw 得 null 会保留传入条目; 播放地址搬进
+  /// 详情条目, "开始观看"凭此走直连); 未关联条目凭收藏内嵌的播放地址
+  /// (BangumiItem.info = 播放页 URL) 直接恢复播放 — 跨设备收藏也能一键播。
   Future<void> _open(CollectedBangumi entry) async {
     final item = entry.bangumiItem;
     final isRealBgmEntry = _collectController.collectibles
@@ -73,84 +76,21 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       if (context.mounted) context.pushNamed('/info/', arguments: item);
       return;
     }
-    final src = item.info.trim();
-    if (src.isEmpty) {
-      // 旧收藏 (info 落库前收的) 或跨设备来的: 指引用户去源直连页重收
-      KazumiDialog.showToast(message: '此收藏缺播放地址, 请从源直连浏览页重新收藏');
-      return;
-    }
-    final plugins = inject<PluginsController>().pluginList;
-    final siteHost = Uri.tryParse(src)?.host ?? '';
-    Plugin? plugin;
-    for (final p in plugins) {
-      if ((Uri.tryParse(p.baseUrl)?.host ?? '') == siteHost) {
-        plugin = p;
-        break;
-      }
-    }
-    if (plugin == null) {
-      KazumiDialog.showToast(message: '未找到与收藏站点同域的规则源');
-      return;
-    }
-    // 收藏页内直接跑播放任务 (取线路 → 播放页), 与源搜索同款交互
-    if (dialogs.isRunning) return;
-    await dialogs.run((task) async {
-      final roads = await task.loading(
-        message: '正在获取播放列表',
-        barrierDismissible: isDesktop(),
-        action: () => plugin!.queryChapterRoads(src),
-      );
-      if (roads.isEmpty) {
-        throw Exception('未获取到播放线路');
-      }
-      // [my新增] 旧格式条目惰性升级: 打开时取到播放列表并判定为系列 →
-      // 把该条目改写为作品条目 (id/名称/锚点), 并合并同作品的其他旧收藏;
-      // 之后播放/历史/收藏均按作品归一。类型沿用被升级条目。
-      BangumiItem playItem = item;
-      if (entry.type != 0) {
-        // [my优化·抽取] 惰性升级走共享 upgradeToSeries (与收藏/迁移同源)
-        final (status, upgradedItem, _) =
-            await SeriesDetector.upgradeToSeries(
-          pluginName: plugin!.name,
-          item: item,
-          roads: roads,
-          type: entry.type,
-          add: (it, t) => _collectController.addCollectLocalOnly(it,
-              type: t, section: 1),
-          delete: (it) => _collectController.deleteCollectLocalOnly(it),
-          all: _collectController.collectibles,
-        );
-        if (status == SeriesDetector.seriesUpgradeCreated) {
-          playItem = upgradedItem;
+    if (CollectSectionRepair.isDirectSourceItem(item)) {
+      final bgmId = _resolveBgmSyncId(item);
+      if (bgmId != null) {
+        final info = await BangumiApi.getBangumiInfoByIDAuth(bgmId);
+        if (info != null) {
+          info.info = item.info;
+          if (mounted) context.pushNamed('/info/', arguments: info);
+          return;
         }
+        KazumiDialog.showToast(message: 'bgm 详情获取失败, 已直接恢复播放');
       }
-      // [my新增] 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集,
-      // 旧单集条目=所收的那集); 有历史时播放页自动恢复上次看到的集数
-      var startRoad = 0;
-      int? startEpisode;
-      final roadIndex = roads.indexWhere((r) => r.data.contains(src));
-      if (roadIndex >= 0) {
-        startRoad = roadIndex;
-        startEpisode = roads[roadIndex].data.lastIndexOf(src) + 1;
-      }
-      if (mounted) {
-        task.withContext((context) => context.pushNamed(
-              '/video/',
-              arguments: OnlineVideoPlaybackArgs(
-                bangumiItem: playItem,
-                plugin: plugin!,
-                title: playItem.nameCn.isNotEmpty ? playItem.nameCn : playItem.name,
-                src: src,
-                roads: roads,
-                startEpisode: startEpisode,
-                startRoad: startRoad,
-              ),
-            ));
-      }
-    }, onError: (error, stackTrace) {
-      KazumiLogger().w('AdultCollect: play failed', error: error);
-      KazumiDialog.showToast(message: '获取播放列表失败，请重试');
-    });
+    }
+    // [my重构·问题3] 直连播放整段抽到 DirectCollectPlayer (详情页
+    // "开始观看"共用), 行为不变
+    await DirectCollectPlayer.play(dialogs: dialogs, entry: entry);
   }
 
   @override

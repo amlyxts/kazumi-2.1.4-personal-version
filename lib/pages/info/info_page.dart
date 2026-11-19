@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -14,6 +15,7 @@ import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/collect_button.dart';
 import 'package:kazumi/bean/widget/embedded_native_control_area.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/pages/adult_collect/direct_collect_player.dart';
 import 'package:kazumi/pages/info/info_actions_menu.dart';
 import 'package:kazumi/pages/info/info_controller.dart';
 import 'package:kazumi/pages/info/info_tabview.dart';
@@ -302,6 +304,14 @@ class _InfoPageState extends State<InfoPage>
   }
 
   void _startWatching() {
+    // [my新增·问题3] 里番直连场景 (详情条目内嵌收藏时的源站播放页地址,
+    // 由里番收藏页预取注入): 不做 54 源检索 (方案 A 未实现), 直接走
+    // 收藏直连播放链
+    final directSrc = infoController.bangumiItem.info.trim();
+    if (directSrc.startsWith('http://') || directSrc.startsWith('https://')) {
+      unawaited(_startDirectWatch(directSrc));
+      return;
+    }
     if (widget.pluginsController.pluginList.isEmpty) {
       KazumiDialog.showToast(
         message: '还没有规则，无法开始观看',
@@ -319,6 +329,25 @@ class _InfoPageState extends State<InfoPage>
       maxHeightFactor: 0.88,
       builder: (_) => SourceSheet(infoController: infoController),
     );
+  }
+
+  /// [my新增·问题3] 直连"开始观看": 经映射反查库内收藏原件 (惰性升级
+  /// 需要其哈希 id/收藏类型, 注入条目只带 bgm id), 跑与里番收藏页同款
+  /// 播放链 (plugin 匹配 → 取线路 → 跳播放页)。
+  Future<void> _startDirectWatch(String src) async {
+    final entry = DirectCollectPlayer.entryById(
+        infoController.bangumiItem.id,
+        preferInfo: src);
+    if (entry == null) {
+      KazumiDialog.showToast(message: '未找到对应的本地收藏, 请从里番收藏页播放');
+      return;
+    }
+    final dialogs = KazumiDialogController(context: () => context);
+    try {
+      await DirectCollectPlayer.play(dialogs: dialogs, entry: entry);
+    } finally {
+      dialogs.dispose();
+    }
   }
 
   Future<void> _waitForMinimumBangumiInfoLoadingDuration(

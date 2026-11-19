@@ -127,6 +127,13 @@ class _AdultCollectPageState extends State<AdultCollectPage>
             icon: const Icon(Icons.merge_type_rounded),
             onPressed: _migrateAllToSeries,
           ),
+          // [my新增·问题4] 手动检查收藏更新 (定时机制不做, 桌面端 app
+          // 关闭即失效 — 遗留项见实现报告)
+          IconButton(
+            tooltip: '检查收藏更新',
+            icon: const Icon(Icons.update_rounded),
+            onPressed: _checkCollectUpdates,
+          ),
           IconButton(
             tooltip: '导出收藏 JSON',
             icon: const Icon(Icons.ios_share_rounded),
@@ -522,6 +529,118 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     }, onError: (error, stackTrace) {
       KazumiLogger().w('AdultCollect: migrate all failed', error: error);
       KazumiDialog.showToast(message: '迁移中断，请稍后重试');
+    });
+  }
+
+  /// [my新增·问题4] 手动检查收藏更新: 对全部直连收藏 (section==1 且
+  /// info 非空) 逐条重取播放列表跑 upgradeToSeries — 源站新增内容后,
+  /// 尚未归并的旧单集条目被合并进系列锚点条目 (锚点=列表最老一集链接,
+  /// 新集自动出现)。复用迁移链同款确认弹窗 + dialogs.run + 逐条日志;
+  /// 条目间 1.5s 限速 (同自动匹配, 防源站限流)。
+  Future<void> _checkCollectUpdates() async {
+    if (dialogs.isRunning) return;
+    final entries = _collectController.collectibles
+        .where((c) =>
+            c.section == 1 &&
+            CollectSectionRepair.isDirectSourceItem(c.bangumiItem) &&
+            c.bangumiItem.info.trim().isNotEmpty)
+        .toList();
+    if (entries.isEmpty) {
+      KazumiDialog.showToast(message: '没有可检查的收藏');
+      return;
+    }
+    final confirmed = await KazumiDialog.show<bool>(
+      builder: (context) => AlertDialog(
+        title: const Text('检查收藏更新', style: TextStyle(fontSize: 16)),
+        content: Text(
+          '将逐条重取 ${entries.length} 个收藏的播放列表, 把源站新增内容'
+          '合并进对应系列条目。\n\n'
+          '需要网络, 条目间限速 1.5 秒, 期间请保持应用开启。',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('开始检查'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await dialogs.run((task) async {
+      await task.loading(
+        message: '正在检查收藏更新…',
+        barrierDismissible: isDesktop(),
+        action: () => _collectController.suppressLoads(() async {
+          final plugins = inject<PluginsController>().pluginList;
+          var checked = 0;
+          var merged = 0;
+          var failed = 0;
+          final doneIds = <int>{};
+          for (final entry in entries) {
+            final item = entry.bangumiItem;
+            if (doneIds.contains(item.id)) continue;
+            doneIds.add(item.id);
+            // 条目间限速 (同自动匹配的 1.5s, 防源站限流)
+            if (checked > 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 1500));
+            }
+            checked++;
+            try {
+              final src = item.info.trim();
+              final host = Uri.tryParse(src)?.host ?? '';
+              Plugin? plugin;
+              for (final p in plugins) {
+                if ((Uri.tryParse(p.baseUrl)?.host ?? '') == host) {
+                  plugin = p;
+                  break;
+                }
+              }
+              if (plugin == null) {
+                failed++;
+                continue;
+              }
+              final roads = await plugin.queryChapterRoads(src);
+              final (status, upgradedItem, mergedCount) =
+                  await SeriesDetector.upgradeToSeries(
+                pluginName: plugin.name,
+                item: item,
+                roads: roads,
+                type: entry.type,
+                add: (it, t) => _collectController.addCollectLocalOnly(it,
+                    type: t, section: 1),
+                delete: (it) =>
+                    _collectController.deleteCollectLocalOnly(it),
+                all: _collectController.collectibles,
+              );
+              if (status == SeriesDetector.seriesUpgradeCreated) {
+                merged += mergedCount;
+                for (final sibling in SeriesDetector.findSameSeriesSiblings(
+                    upgradedItem, _collectController.collectibles)) {
+                  doneIds.add(sibling.bangumiItem.id);
+                }
+              }
+              KazumiLogger().i(
+                  'AdultCollect: update check id=${item.id} status=$status merged=$mergedCount');
+            } catch (error) {
+              failed++;
+              KazumiLogger().w('AdultCollect: update check entry failed',
+                  error: error);
+            }
+          }
+          if (!mounted) return;
+          KazumiDialog.showToast(
+              message: '检查更新完成：检查 $checked 条，新合并 $merged 条'
+                  '${failed > 0 ? "，失败 $failed 条" : ""}');
+        }),
+      );
+    }, onError: (error, stackTrace) {
+      KazumiLogger().w('AdultCollect: update check failed', error: error);
+      KazumiDialog.showToast(message: '检查更新中断，请稍后重试');
     });
   }
 

@@ -229,9 +229,13 @@ class _AdultCollectPageState extends State<AdultCollectPage>
   /// 作品化迁移依赖章节列表, 网络挂时留旧格式 (实测 16 次迁移失败=
   /// HanimeOne 章节查询连接错误) → 裸尾集数条目带角标滞留。bgm 映射
   /// 已把"同一作品的多个单集条目"指向同一 bgm 条目, 直接按组:
-  /// - 组内多条 → 保留最早收藏的一条 (类型/时间沿用), 其余删除+解除映射
+  /// - 组内多条 → 保留最早收藏的一条 (类型/时间沿用), 其余删除
   /// - 保留条目名带裸尾集数 (角标源) → 改名为 bgm 中文名
   /// - 单条带角标且已映射 → 改名
+  /// [my修复] 删重复不再解除映射 (旧版会 removeAssociation): 被删条目
+  /// 经 WebDAV 恢复/重收藏复活时, 残留键让关联自动复活 (20261120 白屏
+  /// 事故根因——映射解除后条目复活即裸奔)。孤儿键对全部读路径不可达
+  /// (按存活条目 id 直查), 管理页可识别可手动清理。
   Future<void> _mergeByBgmMap() async {
     final map = BgmWebService.loadMap();
     if (map.isEmpty) {
@@ -262,7 +266,6 @@ class _AdultCollectPageState extends State<AdultCollectPage>
         keep = list.first;
         for (final c in list.skip(1)) {
           await _collectController.deleteCollectLocalOnly(c.bangumiItem);
-          BgmWebService.removeAssociation(c.bangumiItem.id.toString());
           merged++;
         }
       } else {

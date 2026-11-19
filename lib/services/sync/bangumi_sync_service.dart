@@ -295,10 +295,11 @@ class BangumiSyncService extends ChangeNotifier {
   /// [my重构] nsfw 归区公共帮手 — 自愈循环与 _patchNsfwMutation 重复的
   /// "认证取详情 + 构造 section=1 条目"统一。getBangumiInfoByIDAuth
   /// 内部吞错恒返 null (不抛), 失败回退脱敏原条目。
+  /// [my修复] 重建携带 bgmAssoc (归区重建丢字段 = 关联丢失同类 bug)
   Future<CollectedBangumi> _adultSectionCollectible(
       CollectedBangumi c) async {
     final detail = await BangumiApi.getBangumiInfoByIDAuth(c.bangumiItem.id);
     return CollectedBangumi(detail ?? c.bangumiItem, c.time, c.type,
-        section: 1);
+        section: 1, bgmAssoc: c.bgmAssoc);
   }
 }

@@ -26,10 +26,17 @@ class CollectedBangumi {
   @HiveField(3)
   int section;
 
+  /// [my新增] bgm 关联元数据 (结构与 adultBgmMap 单值一致: bgmId/
+  /// nameCn/name/score/coverUrl/srcTitle)。随条目走 (WebDAV 快照/
+  /// 重收藏/换设备), 读取侧与 adultBgmMap 双源兜底 (assocFor);
+  /// null = 旧数据或未关联, 缺字段兼容无迁移脚本。
+  @HiveField(4)
+  Map<String, dynamic>? bgmAssoc;
+
   String get key => bangumiItem.id.toString();
 
   CollectedBangumi(this.bangumiItem, this.time, this.type,
-      {this.section = 0});
+      {this.section = 0, this.bgmAssoc});
 
   static String getKey(BangumiItem bangumiItem) => bangumiItem.id.toString();
 

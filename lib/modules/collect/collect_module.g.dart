@@ -20,14 +20,15 @@ class CollectedBangumiAdapter extends TypeAdapter<CollectedBangumi> {
       fields[0] as BangumiItem,
       fields[1] as DateTime,
       (fields[2] as num).toInt(),
-      section: (fields[3] as num?)?.toInt() ?? 0,
+      section: fields[3] == null ? 0 : (fields[3] as num).toInt(),
+      bgmAssoc: (fields[4] as Map?)?.cast<String, dynamic>(),
     );
   }
 
   @override
   void write(BinaryWriter writer, CollectedBangumi obj) {
     writer
-      ..writeByte(4)
+      ..writeByte(5)
       ..writeByte(0)
       ..write(obj.bangumiItem)
       ..writeByte(1)
@@ -35,7 +36,9 @@ class CollectedBangumiAdapter extends TypeAdapter<CollectedBangumi> {
       ..writeByte(2)
       ..write(obj.type)
       ..writeByte(3)
-      ..write(obj.section);
+      ..write(obj.section)
+      ..writeByte(4)
+      ..write(obj.bgmAssoc);
   }
 
   @override

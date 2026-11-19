@@ -247,7 +247,7 @@ class _AdultCollectPageState extends State<AdultCollectPage>
         .toList();
     final byBgm = <int, List<CollectedBangumi>>{};
     for (final c in entries) {
-      final id = _resolveBgmSyncId(c.bangumiItem);
+      final id = _resolveBgmSyncId(c.bangumiItem, entry: c);
       if (id != null) byBgm.putIfAbsent(id, () => []).add(c);
     }
     var merged = 0, renamed = 0;
@@ -274,9 +274,11 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       if (hasBareTail.hasMatch(keep.bangumiItem.name.trim()) &&
           keep.bangumiItem.name != bgmName) {
         // [my重构] 改名副本走共享 _renamedItem (沿用 metaTags/interest)
+        // [my新增] 改名重建携带 bgmAssoc (防关联字段随重建丢失)
         final item = _renamedItem(keep.bangumiItem, bgmName);
-        await GStorage.putCollectible(
-            CollectedBangumi(item, keep.time, keep.type, section: 1));
+        await GStorage.putCollectible(CollectedBangumi(
+            item, keep.time, keep.type,
+            section: 1, bgmAssoc: keep.bgmAssoc));
         renamed++;
       }
     }
@@ -317,8 +319,9 @@ class _AdultCollectPageState extends State<AdultCollectPage>
   /// 条目, 卡片封面优先用映射的 bgm 封面 (bangumi CDN 稳定可达)。
   /// 只改喂给列表的展示条目 (id/名字/播放地址等全不动), 落库数据不受
   /// 影响; 未关联或 coverUrl 为空原样返回 (保持源站封面现状)。
+  /// [my新增] 关联读取走 assocFor 双源; 展示副本携带 bgmAssoc 字段。
   CollectedBangumi _withBgmCover(CollectedBangumi entry) {
-    final assoc = BgmWebService.loadMap()[entry.bangumiItem.id.toString()];
+    final assoc = BgmWebService.assocFor(entry);
     final coverUrl = (assoc?['coverUrl'] as String?) ?? '';
     if (coverUrl.isEmpty) return entry;
     return CollectedBangumi(
@@ -327,15 +330,20 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       entry.time,
       entry.type,
       section: entry.section,
+      bgmAssoc: entry.bgmAssoc,
     );
   }
 
   /// [my新增] 解析 bgm 同步目标 id: 真实 bgm 条目用自身 id; 源直连条目
-  /// (哈希 id) 按 adultBgmMap 映射寻址 (bgm 勾选收藏流入库)。null = 无
+  /// (哈希 id) 按 bgm 关联元数据寻址 (bgm 勾选收藏流入库)。null = 无
   /// 同步目标。
-  int? _resolveBgmSyncId(BangumiItem item) {
+  /// [my新增] 关联读取走 assocFor 双源 (条目自带 bgmAssoc 优先, 回退
+  /// adultBgmMap 本机存量)。
+  int? _resolveBgmSyncId(BangumiItem item, {CollectedBangumi? entry}) {
     if (!CollectSectionRepair.isDirectSourceItem(item)) return item.id;
-    final assoc = BgmWebService.loadMap()[item.id.toString()];
+    final assoc = entry != null
+        ? BgmWebService.assocFor(entry)
+        : BgmWebService.loadMap()[item.id.toString()];
     if (assoc == null) return null;
     // [my重构] 字段读取走共享 mapBgmId (各处映射解析收口)
     return BgmWebService.mapBgmId(assoc);
@@ -344,18 +352,19 @@ class _AdultCollectPageState extends State<AdultCollectPage>
   Future<void> _changeType(BangumiItem item, CollectType type) async {
     // [my新增·问题1] 展示副本防线: 列表喂的可能是封面替换后的展示条目,
     // 落库前按 id 找回库内原件, 保住"只换显示不落库"; 找不到才用传入值
-    BangumiItem target = item;
+    CollectedBangumi? targetEntry;
     for (final c in _collectController.collectibles) {
       if (c.bangumiItem.id == item.id) {
-        target = c.bangumiItem;
+        targetEntry = c;
         break;
       }
     }
+    final target = targetEntry?.bangumiItem ?? item;
     if (type == CollectType.none) {
       // [my新增] bgm 联动删除: API 无删除端点 (实测 405/404), 走 webview
       // GET /subject/{id}/remove?gh= (eraseSubjectCollect 复刻, GET 不触
       // 发指纹墙)
-      final bgmId = _resolveBgmSyncId(target);
+      final bgmId = _resolveBgmSyncId(target, entry: targetEntry);
       await _collectController.deleteCollectLocalOnly(target);
       if (mounted) KazumiDialog.showToast(message: '已取消收藏');
       if (bgmId != null && Platform.isWindows) {
@@ -374,8 +383,8 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       await _collectController.addCollectLocalOnly(target,
           type: type.value, section: 1);
       // [my新增] 类型变更同步 bgm: 真实 bgm 条目用自身 id; 源直连条目按
-      // adultBgmMap 映射寻址 (bgm 勾选收藏流入库)
-      final bgmId = _resolveBgmSyncId(target);
+      // 关联元数据寻址 (bgm 勾选收藏流入库)
+      final bgmId = _resolveBgmSyncId(target, entry: targetEntry);
       if (bgmId != null) {
         final token =
             GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken);

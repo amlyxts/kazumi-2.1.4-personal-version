@@ -9,6 +9,7 @@ import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/device.dart';
 
 // [my新增·问题3] 里番直连收藏播放链 — 原 adult_collect_page._open 的
@@ -135,21 +136,40 @@ class DirectCollectPlayer {
     }
     map[newKey] = heir!;
     BgmWebService.saveMap();
+    // [my新增] heir 同步写进新系列条目身上 (bgmAssoc 随条目走, 快照/
+    // 重收藏场景不再依赖本机 map)
+    final entry = GStorage.collectibles.get(seriesItem.id);
+    if (entry != null) {
+      entry.bgmAssoc = heir;
+      GStorage.putCollectible(entry);
+    }
     KazumiLogger().i(
         'DirectCollectPlayer: bgm association rekeyed -> $newKey (${staleKeys.length} stale key(s) removed)');
   }
 
   /// 按条目 id 找库内收藏原件: 先按 id 直查 (哈希 id 条目, 历史页进详情
-  /// 的场景); 查不到再按 adultBgmMap 反查 (详情页注入条目只带 bgm id,
-  /// 原件哈希 id 在映射键里)。多单集映射同一 bgm 时优先 info 与详情页
-  /// 一致的条目 (锚点/集数对齐)。
+  /// 的场景); 查不到再按关联元数据反查 (条目自带 bgmAssoc 优先 — 随快照
+  /// 走的关联, 本机 map 可能没有键; 回退 adultBgmMap)。多单集映射同一
+  /// bgm 时优先 info 与详情页一致的条目 (锚点/集数对齐)。
   static CollectedBangumi? entryById(int id, {String preferInfo = ''}) {
     final collectibles = inject<CollectController>().collectibles;
     for (final c in collectibles) {
       if (c.bangumiItem.id == id) return c;
     }
-    final map = BgmWebService.loadMap();
     CollectedBangumi? fallback;
+    // 条目自带 bgmAssoc 反查 (WebDAV 恢复/跨设备场景: 字段随条目走,
+    // adultBgmMap 本机无键)
+    for (final c in collectibles) {
+      final assoc = BgmWebService.assocFor(c);
+      if (assoc == null || BgmWebService.mapBgmId(assoc) != id) continue;
+      if (preferInfo.isNotEmpty &&
+          c.bangumiItem.info.trim() == preferInfo) {
+        return c;
+      }
+      fallback ??= c;
+    }
+    if (fallback != null) return fallback;
+    final map = BgmWebService.loadMap();
     for (final e in map.entries) {
       if (BgmWebService.mapBgmId(e.value) != id) continue;
       final keyId = int.tryParse(e.key);

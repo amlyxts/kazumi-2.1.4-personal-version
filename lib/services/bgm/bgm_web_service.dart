@@ -19,6 +19,7 @@ import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/modules/collect/collect_module.dart';
 
 class BgmWebSubject {
   const BgmWebSubject({required this.id, required this.name});
@@ -392,6 +393,8 @@ class BgmWebService {
   /// [my新增·问题3] 可选 srcTitle = 源搜索界面的原始名字 (方案 A 按
   /// 名回源检索的前置数据, 关联后条目显示名已换成 bgm 名, 跨站名差大)。
   /// 纯预留: 已关联管理页/合并逻辑不读; 旧条目缺省读 '' 兼容。
+  /// [my新增] 双写: 映射值同步落到存活收藏条目身上 (bgmAssoc 字段,
+  /// 随 WebDAV 快照/重收藏/换设备走), 读取侧 assocFor 双源兜底。
   static void associate(String collectKey,
       {required int bgmId,
       required String nameCn,
@@ -400,7 +403,7 @@ class BgmWebService {
       required String coverUrl,
       String srcTitle = ''}) {
     final m = loadMap();
-    m[collectKey] = {
+    final value = {
       'bgmId': bgmId,
       'nameCn': nameCn,
       'name': name,
@@ -408,13 +411,34 @@ class BgmWebService {
       'coverUrl': coverUrl,
       'srcTitle': srcTitle,
     };
+    m[collectKey] = value;
     saveMap();
+    _syncEntryAssoc(collectKey, value);
   }
 
   static void removeAssociation(String collectKey) {
     final m = loadMap();
     m.remove(collectKey);
     saveMap();
+    _syncEntryAssoc(collectKey, null);
+  }
+
+  /// [my新增] 关联元数据回填/清除到存活收藏条目 (键 id 可解析且条目
+  /// 存在才生效, 孤儿键 no-op)。原地置字段 + putCollectible 落盘。
+  static void _syncEntryAssoc(String collectKey, Map<String, dynamic>? assoc) {
+    final id = int.tryParse(collectKey);
+    if (id == null) return;
+    final entry = GStorage.collectibles.get(id);
+    if (entry == null) return;
+    entry.bgmAssoc = assoc;
+    GStorage.putCollectible(entry);
+  }
+
+  /// [my新增] 关联双源读取 — 条目自带元数据优先 (随 WebDAV 快照/重
+  /// 收藏/换设备走), 回退 adultBgmMap (本机存量/旧数据)。单一收口,
+  /// 各消费方不再直查 map。
+  static Map<String, dynamic>? assocFor(CollectedBangumi entry) {
+    return entry.bgmAssoc ?? loadMap()[entry.bangumiItem.id.toString()];
   }
 
   /// [my重构] 映射条目字段读取收口 — 解除页/合并逻辑/同步寻址各处重复

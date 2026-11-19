@@ -104,6 +104,62 @@ void main() {
       expect(mergeResult.changes.map((change) => change.id), [9, 10, 11, 12]);
     });
 
+    test('keeps bgmAssoc through merge copy (local-only and remote entries)',
+        () {
+      const assoc = {
+        'bgmId': 505266,
+        'nameCn': 'n',
+        'name': 'o',
+        'score': 3.5,
+        'coverUrl': 'https://lain.bgm.tv/x.jpg',
+        'srcTitle': 's',
+      };
+      final mergeResult = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [
+          // 本地独有条目 (远端无) — 经 _copyCollectible 保留
+          _collect(1, CollectType.watching, 10,
+              section: 1, bgmAssoc: assoc),
+        ],
+        localChanges: const [],
+        remoteCollectibles: [
+          // 远端条目 (本机也有) — 合并回放重建
+          _collect(2, CollectType.watched, 5,
+              section: 1, bgmAssoc: assoc),
+        ],
+        remoteChanges: const [],
+      );
+
+      expect(mergeResult.collectibles, hasLength(2));
+      for (final c in mergeResult.collectibles) {
+        expect(c.section, 1);
+        expect(c.bgmAssoc?['bgmId'], 505266);
+        expect(c.bgmAssoc?['coverUrl'], 'https://lain.bgm.tv/x.jpg');
+        expect(c.bgmAssoc?['srcTitle'], 's');
+      }
+    });
+
+    test('keeps bgmAssoc through local change replay', () {
+      const assoc = {'bgmId': 338672, 'srcTitle': 's'};
+      final mergeResult = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [
+          _collect(1, CollectType.watching, 10,
+              section: 1, bgmAssoc: assoc),
+        ],
+        localChanges: [
+          // 里番区改类型 (action=2 update) — 回放重建不丢关联字段
+          _change(10, 1, 2, CollectType.watched, 20),
+        ],
+        remoteCollectibles: const [],
+        remoteChanges: const [],
+      );
+
+      final replayed =
+          mergeResult.collectibles.single;
+      expect(replayed.type, CollectType.watched.value);
+      expect(replayed.section, 1);
+      expect(replayed.bgmAssoc?['bgmId'], 338672);
+    });
+
     test('plans Bangumi changes after local and WebDAV already diverged', () {
       final webDavResult = CollectSyncMerger.mergeWebDav(
         localCollectibles: [
@@ -405,12 +461,13 @@ void main() {
 }
 
 CollectedBangumi _collect(int id, CollectType type, int timestamp,
-    {int section = 0, String info = ''}) {
+    {int section = 0, String info = '', Map<String, dynamic>? bgmAssoc}) {
   return CollectedBangumi(
     _item(id, info: info),
     DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
     type.value,
     section: section,
+    bgmAssoc: bgmAssoc,
   );
 }
 

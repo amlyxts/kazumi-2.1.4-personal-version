@@ -105,6 +105,8 @@ class CollectSyncMerger {
         change.type,
         // [my修复] 变更回放保留原条目 section (里番区改类型不丢分区)
         section: localCollectible.section,
+        // [my修复] 变更回放保留 bgmAssoc (同类丢失防复发)
+        bgmAssoc: localCollectible.bgmAssoc,
       );
       final index = mergedCollectibles.indexWhere(
         (item) => item.bangumiItem.id == change.bangumiID,
@@ -257,11 +259,14 @@ class CollectSyncMerger {
   static CollectedBangumi _copyCollectible(CollectedBangumi collectible) {
     // [my修复] 保留 section — 此前构造不带该参数 (默认 0), WebDAV 合并
     // 回写后里番区条目全部变表番 (迁移到追番 + 里番收藏清空的根因)
+    // [my修复] 保留 bgmAssoc — 同类丢失: 合并重建不带该字段, 一次同步
+    // 后关联元数据全清空并回传云端 (封面打回源站图 + bgm 寻址断裂)
     return CollectedBangumi(
       collectible.bangumiItem,
       collectible.time,
       collectible.type,
       section: collectible.section,
+      bgmAssoc: collectible.bgmAssoc,
     );
   }
 

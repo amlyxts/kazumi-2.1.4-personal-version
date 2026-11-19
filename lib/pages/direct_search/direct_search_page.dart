@@ -1087,8 +1087,11 @@ class _DirectSearchPageState extends State<DirectSearchPage>
     final entry = _collectedEntryFor(card);
     if (entry != null) {
       // [my重构] 字段拼装走共享 associateFromInfo (三处调用点收口)
+      // [my新增·问题3] srcTitle = 源卡片原始名 (清洗前), 方案 A 按名
+      // 回源检索的前置数据 (关联后显示名换成 bgm 名, 跨站名差大)
       BgmWebService.associateFromInfo(
-          entry.bangumiItem.id.toString(), bgmId, info);
+          entry.bangumiItem.id.toString(), bgmId, info,
+          srcTitle: card.title.trim());
     }
   }
 

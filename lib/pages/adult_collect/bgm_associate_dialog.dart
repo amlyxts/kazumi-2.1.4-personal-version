@@ -305,7 +305,10 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
           // 非认证通道永远关联不上
           final info = await BangumiApi.getBangumiInfoByIDAuth(best.id);
           if (info != null) {
-            BgmWebService.associateFromInfo(key, best.id, info);
+            // [my新增·问题3] srcTitle = 匹配时用的本地条目名 (映射关联
+            // 时刻的源侧名字), 方案 A 按名回源检索的前置数据
+            BgmWebService.associateFromInfo(key, best.id, info,
+                srcTitle: title);
             done++;
             // [my新增] 同步收藏状态到 bgm 账号 (存量收藏批量补
             // 上传; type=0 跳过)
@@ -353,8 +356,10 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
       try {
         final info = await BangumiApi.getBangumiInfoByIDAuth(picked);
         if (info == null) continue;
+        // [my新增·问题3] srcTitle 同自动 pass = 本地条目名 (源侧名字)
         BgmWebService.associateFromInfo(
-            c.bangumiItem.id.toString(), picked, info);
+            c.bangumiItem.id.toString(), picked, info,
+            srcTitle: title);
         manualDone++;
         if (await _syncTypeToBgm(picked, c.type, token)) {
           synced++;

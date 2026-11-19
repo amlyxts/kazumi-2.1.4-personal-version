@@ -389,12 +389,16 @@ class BgmWebService {
   }
 
   /// 关联一条收藏 (键 = CollectedBangumi.key)
+  /// [my新增·问题3] 可选 srcTitle = 源搜索界面的原始名字 (方案 A 按
+  /// 名回源检索的前置数据, 关联后条目显示名已换成 bgm 名, 跨站名差大)。
+  /// 纯预留: 已关联管理页/合并逻辑不读; 旧条目缺省读 '' 兼容。
   static void associate(String collectKey,
       {required int bgmId,
       required String nameCn,
       required String name,
       required double score,
-      required String coverUrl}) {
+      required String coverUrl,
+      String srcTitle = ''}) {
     final m = loadMap();
     m[collectKey] = {
       'bgmId': bgmId,
@@ -402,6 +406,7 @@ class BgmWebService {
       'name': name,
       'score': score,
       'coverUrl': coverUrl,
+      'srcTitle': srcTitle,
     };
     saveMap();
   }
@@ -425,14 +430,15 @@ class BgmWebService {
   /// [my重构] 认证详情 → 关联入库收口 — 源直连收藏流/自动匹配/手动确认
   /// 三处调用点重复的字段拼装统一走此帮手。bgmId 显式传参 (与调用方的
   /// 判定值严格一致, 不依赖响应体回传 id)。
-  static void associateFromInfo(
-      String collectKey, int bgmId, BangumiItem info) {
+  static void associateFromInfo(String collectKey, int bgmId, BangumiItem info,
+      {String srcTitle = ''}) {
     associate(collectKey,
         bgmId: bgmId,
         nameCn: info.nameCn,
         name: info.name,
         score: info.ratingScore,
-        coverUrl: info.images['large'] ?? info.images['common'] ?? '');
+        coverUrl: info.images['large'] ?? info.images['common'] ?? '',
+        srcTitle: srcTitle);
   }
 }
 

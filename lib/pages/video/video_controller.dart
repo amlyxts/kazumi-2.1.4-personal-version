@@ -830,6 +830,11 @@ abstract class _VideoPageController with Store implements Disposable {
               ),
               comment: item.$2.content,
               createdAt: items.length - item.$1,
+              // [my修复] 时间行显示源站原文 timeText (相对时间/日期),
+              // 序号 createdAt 只用于排序 — 之前序号被 dateFormat 成
+              // 1970 日期 (评论时间错位问题 2 根因 b); 空值兜底占位
+              timeText:
+                  item.$2.timeText.isNotEmpty ? item.$2.timeText : '时间未知',
             ),
             replies: const [],
           ),

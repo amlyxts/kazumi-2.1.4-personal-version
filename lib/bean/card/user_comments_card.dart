@@ -175,8 +175,12 @@ class _CommentAuthor extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 2),
+              // [my修改] timeText 非空 (源站评论, 相对时间/日期原文) 直接
+              // 显示; 空 (bgm 评论) 走原 dateFormat 链路, 表番渲染不变
               Text(
-                dateFormat(comment.createdAt),
+                comment.timeText.isNotEmpty
+                    ? comment.timeText
+                    : dateFormat(comment.createdAt),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -263,16 +267,19 @@ class _CommentSurface extends StatelessWidget {
   }
 }
 
-typedef _CommentData = ({User user, String content, int createdAt});
+typedef _CommentData = ({User user, String content, int createdAt, String timeText});
 
+// [my修改] 记录加 timeText 位 (源站评论原文时间); character 侧恒空
 _CommentData _fromEpisode(EpisodeComment comment) => (
       user: comment.user,
       content: comment.comment,
       createdAt: comment.createdAt,
+      timeText: comment.timeText,
     );
 
 _CommentData _fromCharacter(CharacterComment comment) => (
       user: comment.user,
       content: comment.comment,
       createdAt: comment.createdAt,
+      timeText: '',
     );

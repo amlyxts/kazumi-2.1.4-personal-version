@@ -123,10 +123,16 @@ class EpisodeComment {
   final String comment;
   final int createdAt;
 
+  // [my新增] 源站评论无 epoch 时间戳 (HTML 解析只有相对时间/日期原文),
+  // 该字段非空时 UI 时间行显示原文而非 dateFormat(createdAt)。
+  // bgm 评论不填 (空串), 渲染行为与原版完全一致; 旧数据缺省兼容 ''。
+  final String timeText;
+
   EpisodeComment({
     required this.user,
     required this.comment,
     required this.createdAt,
+    this.timeText = '',
   });
 
   factory EpisodeComment.fromJson(Map<String, dynamic> json) {
@@ -134,6 +140,7 @@ class EpisodeComment {
       user: User.fromJson(json['user']),
       comment: json['content'] ?? '',
       createdAt: json['createdAt'] ?? 0,
+      timeText: json['timeText'] ?? '',
     );
   }
 
@@ -142,6 +149,7 @@ class EpisodeComment {
       'user': user.toJson(),
       'content': comment,
       'createdAt': createdAt,
+      'timeText': timeText,
     };
   }
 }

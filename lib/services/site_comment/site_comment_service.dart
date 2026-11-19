@@ -125,8 +125,10 @@ class SiteCommentService {
         .firstMatch(decoded);
     final headPlain = _plainText(headMatch?.group(1) ?? decoded).trim();
     // 头行拆分: 用户名在前, 时间 (相对/日期) 在后
+    // [my修复] 字符类补「年」— 原缺年导致 "4年前" 匹配不到, 时间粘在
+    // 昵称尾部且 timeText 为空 (评论时间错位问题 2 根因 a)
     final timeMatch = RegExp(
-            r'(\d+\s*[天小时分钟周月秒]{1,3}前|\d{4}-\d{2}-\d{2}[^ ]{0,5})')
+            r'(\d+\s*[天小时分钟周月年秒]{1,3}前|\d{4}-\d{2}-\d{2}[^ ]{0,5})')
         .firstMatch(headPlain);
     final timeText = timeMatch?.group(1) ?? '';
     final user = headPlain

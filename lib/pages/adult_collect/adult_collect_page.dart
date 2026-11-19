@@ -208,8 +208,12 @@ class _AdultCollectPageState extends State<AdultCollectPage>
         child: Observer(
           builder: (_) => CollectLibraryView(
             // 只喂里番区条目 (section 过滤在页面层, 与追番页对称)
+            // [my新增·问题1] 已做 bgm 映射关联的条目封面优先用映射里的
+            // bgm 封面 (源站缩略图 CDN 大量加载失败), 换的是展示副本,
+            // 落库数据不动; 未关联条目原样 (保持源站封面现状)
             entries: _collectController.collectibles
                 .where((c) => c.section == 1)
+                .map(_withBgmCover)
                 .toList(),
             showRating: GStorage.getSetting(SettingsKeys.showRating),
             layout: _layout,
@@ -334,18 +338,20 @@ class _AdultCollectPageState extends State<AdultCollectPage>
   /// [my重构] 条目改名副本 — 按映射合并与作品化迁移两处重复的"按新名
   /// 构造 BangumiItem 副本"。keepExtras=false 时 metaTags/interest 复位
   /// 默认 (对齐迁移线原有行为, 不吞旧值)。
-  BangumiItem _renamedItem(BangumiItem old, String name,
-      {bool keepExtras = true}) {
+  /// [my新增·问题1] name 可空 (null = 名字原样) + 可选 images 覆盖 —
+  /// 供封面展示副本复用 (只换图不换名)。
+  BangumiItem _renamedItem(BangumiItem old, String? name,
+      {bool keepExtras = true, Map<String, String>? images}) {
     return BangumiItem(
       id: old.id,
       type: old.type,
-      name: name,
-      nameCn: name,
+      name: name ?? old.name,
+      nameCn: name ?? old.nameCn,
       summary: old.summary,
       airDate: old.airDate,
       airWeekday: old.airWeekday,
       rank: old.rank,
-      images: old.images,
+      images: images ?? old.images,
       tags: old.tags,
       alias: old.alias,
       ratingScore: old.ratingScore,
@@ -354,6 +360,23 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       info: old.info,
       metaTags: keepExtras ? old.metaTags : const [],
       interest: keepExtras ? old.interest : null,
+    );
+  }
+
+  /// [my新增·问题1] 封面展示副本 — 已做 bgm 映射关联且 coverUrl 非空的
+  /// 条目, 卡片封面优先用映射的 bgm 封面 (bangumi CDN 稳定可达)。
+  /// 只改喂给列表的展示条目 (id/名字/播放地址等全不动), 落库数据不受
+  /// 影响; 未关联或 coverUrl 为空原样返回 (保持源站封面现状)。
+  CollectedBangumi _withBgmCover(CollectedBangumi entry) {
+    final assoc = BgmWebService.loadMap()[entry.bangumiItem.id.toString()];
+    final coverUrl = (assoc?['coverUrl'] as String?) ?? '';
+    if (coverUrl.isEmpty) return entry;
+    return CollectedBangumi(
+      _renamedItem(entry.bangumiItem, null,
+          images: {'large': coverUrl, 'common': coverUrl}),
+      entry.time,
+      entry.type,
+      section: entry.section,
     );
   }
 
@@ -368,12 +391,22 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     return BgmWebService.mapBgmId(assoc);
   }
 
-  Future<void> _changeType(BangumiItem item, CollectType type) async {    if (type == CollectType.none) {
+  Future<void> _changeType(BangumiItem item, CollectType type) async {
+    // [my新增·问题1] 展示副本防线: 列表喂的可能是封面替换后的展示条目,
+    // 落库前按 id 找回库内原件, 保住"只换显示不落库"; 找不到才用传入值
+    BangumiItem target = item;
+    for (final c in _collectController.collectibles) {
+      if (c.bangumiItem.id == item.id) {
+        target = c.bangumiItem;
+        break;
+      }
+    }
+    if (type == CollectType.none) {
       // [my新增] bgm 联动删除: API 无删除端点 (实测 405/404), 走 webview
       // GET /subject/{id}/remove?gh= (eraseSubjectCollect 复刻, GET 不触
       // 发指纹墙)
-      final bgmId = _resolveBgmSyncId(item);
-      await _collectController.deleteCollectLocalOnly(item);
+      final bgmId = _resolveBgmSyncId(target);
+      await _collectController.deleteCollectLocalOnly(target);
       if (mounted) KazumiDialog.showToast(message: '已取消收藏');
       if (bgmId != null && Platform.isWindows) {
         final removed = await BgmWebService.removeSubjectCollectWeb(bgmId);
@@ -388,11 +421,11 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     }
     try {
       // 里番区改类型: 本地落库 (section 保持 1, 不进 Bangumi 拉取合并)
-      await _collectController.addCollectLocalOnly(item,
+      await _collectController.addCollectLocalOnly(target,
           type: type.value, section: 1);
       // [my新增] 类型变更同步 bgm: 真实 bgm 条目用自身 id; 源直连条目按
       // adultBgmMap 映射寻址 (bgm 勾选收藏流入库)
-      final bgmId = _resolveBgmSyncId(item);
+      final bgmId = _resolveBgmSyncId(target);
       if (bgmId != null) {
         final token =
             GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken);

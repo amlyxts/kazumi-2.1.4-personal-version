@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_pla
 import 'package:kazumi/services/flaresolverr/flaresolverr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/utils/http_headers.dart';
+import 'package:kazumi/webview/webview_env.dart';
 import 'package:webview_windows/webview_windows.dart';
 
 /// [my新增] 隐藏 WebView 页面取回服务 — 规则引擎「挑战回退」链的主力通道。
@@ -89,10 +90,12 @@ class WebviewPageFetchService {
     // [my新增] SPA 稳定窗口: 数据在 readyState 之后异步到达, 连续两轮
     // 长度不变才返回 (每轮 1.5s, 即至少多等 1.5s 换完整性)
     var lastLen = -1;
+    var sawContent = false;
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
       final html = await _windowsHtml(wv);
       if (html.isEmpty) continue;
+      sawContent = true;
       if (FlareSolverrService.isChallengeBody(html)) {
         lastLen = -1;
         continue;
@@ -100,15 +103,18 @@ class WebviewPageFetchService {
       if (html.length == lastLen) return html;
       lastLen = html.length;
     }
-    throw TimeoutException('WebviewFetch: 挑战未在时限内自解 (Windows)');
+    // [my修复] 区分"页面从未加载" (代理/网络死) 与"挑战未自解":
+    // 旧版空页与挑战同文案, 误导排查方向 (20261121 bgm 搜索超时实测)
+    throw TimeoutException(sawContent
+        ? 'WebviewFetch: 挑战未在时限内自解 (Windows)'
+        : 'WebviewFetch: 页面未加载 (Windows) — 请检查应用代理/网络');
   }
 
   Future<HeadlessWebview> _initWindows() async {
-    // 环境初始化幂等容错 (视频解析链可能已初始化过)
+    // [my修复] 环境初始化收口 WebViewEnv.prepare (带应用代理参数) —
+    // 旧裸初始化使 WebView2 跟随系统代理, 系统代理关时 bgm.tv 直连死
     if (!_windowsEnvReady) {
-      try {
-        await WebviewController.initializeEnvironment();
-      } catch (_) {}
+      await WebViewEnv.prepare();
       _windowsEnvReady = true;
     }
     final wv = HeadlessWebview();

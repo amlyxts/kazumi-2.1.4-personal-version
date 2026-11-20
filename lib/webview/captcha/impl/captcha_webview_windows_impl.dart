@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:webview_windows/webview_windows.dart';
 import 'package:kazumi/services/logging/logger.dart';
-import 'package:kazumi/services/storage/storage.dart';
-import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/webview/captcha/captcha_webview_controller.dart';
+import 'package:kazumi/webview/webview_env.dart';
 
 class CaptchaWebviewWindowsImpl
     extends CaptchaWebviewController<WebviewController> {
@@ -503,20 +502,8 @@ $script
   }
 
   Future<void> _setupProxy() async {
-    final bool proxyEnable = GStorage.getSetting(SettingsKeys.proxyEnable);
-    if (!proxyEnable) return;
-
-    final String proxyUrl = GStorage.getSetting(SettingsKeys.proxyUrl);
-    final formattedProxy = ProxyUtils.getFormattedProxyUrl(proxyUrl);
-    if (formattedProxy == null) return;
-
-    try {
-      await WebviewController.initializeEnvironment(
-        additionalArguments: '--proxy-server=$formattedProxy',
-      );
-      KazumiLogger().i('[Captcha WebView] 代理设置成功 $formattedProxy');
-    } catch (e) {
-      KazumiLogger().e('[Captcha WebView] 设置代理失败 $e');
-    }
+    // [my重构] 代理参数集中到 WebViewEnv.prepare (与视频/bgm 取页统一,
+    // 全局环境单次初始化不再竞速; 代理关时与 dio 直连行为一致)
+    await WebViewEnv.prepare();
   }
 }

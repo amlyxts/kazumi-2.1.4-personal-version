@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:webview_windows/webview_windows.dart';
 import 'package:kazumi/webview/video/video_webview_controller.dart';
+import 'package:kazumi/webview/webview_env.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -60,42 +61,11 @@ class VideoWebviewWindowsImpl
 ''';
 
   Future<void> _setupProxy() async {
-    final bool proxyEnable = GStorage.getSetting(SettingsKeys.proxyEnable);
-    if (!proxyEnable) {
-      // [my修改] 应用代理关闭时显式禁用 WebView2 的系统代理解析:
-      // WebView2 (Edge) 默认遵循系统代理——代理软件 (Clash) 的出口访问部分
-      // 国内源站会失败 (dm84.tv 实测: 直连 0.5s / 经 Clash 必挂), 导致解析超时。
-      // --no-proxy-server 让解析 WebView 与 dio 的直连行为一致。
-      try {
-        await WebviewController.initializeEnvironment(
-          additionalArguments: '--no-proxy-server',
-        );
-        KazumiLogger().i('WebView: 已禁用系统代理解析 (直连模式)');
-      } catch (e) {
-        KazumiLogger().e('WebView: 设置直连模式失败 $e');
-      }
-      return;
-    }
-
-    final String proxyUrl = GStorage.getSetting(SettingsKeys.proxyUrl);
-    final formattedProxy = ProxyUtils.getFormattedProxyUrl(proxyUrl);
-    if (formattedProxy == null) {
-      return;
-    }
-
-    // [my修改] 源站域名绕过: 这些站直连可达且经代理出口反而失败
-    // (dm84.tv 实测: 直连 0.5s / 经 Clash 必挂), 让 WebView 对源站直连
-    const sourceBypass =
-        '*.2kdm.com;*.dmbus.cc;*.dm84.tv;*.7sefun.top;*.moonci.com;*.lmm85.com;*.xifanacg.com;*.hhplayer.com;*.agedm.io;*.akianime.cc;*.baimaodm.com;*.cycani.org;*.ezdmw.org;*.gugu3.com;*.mgnacg.com;*.sorani.net;*.sbdl.cc;*.xfdm.pro;*.dcc3.com;*.omofun.in;*.skr2.cc';
-    try {
-      await WebviewController.initializeEnvironment(
-        additionalArguments:
-            '--proxy-server=$formattedProxy --proxy-bypass-list=$sourceBypass',
-      );
-      KazumiLogger().i('WebView: 代理设置成功 $formattedProxy (源站域已绕过)');
-    } catch (e) {
-      KazumiLogger().e('WebView: 设置代理失败 $e');
-    }
+    // [my重构] 代理参数集中到 WebViewEnv.prepare — 视频/验证码/bgm 取页
+    // 三处 webview 共享全局环境 (进程级单次初始化), 谁先初始化谁定参数,
+    // 各自带参/裸初始化竞速导致 bgm 取页随系统代理漂移 (实测 20261121),
+    // 统一收口: 代理参数按应用设置派生, 源站绕过名单保留
+    await WebViewEnv.prepare();
   }
 
   @override

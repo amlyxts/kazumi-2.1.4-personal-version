@@ -108,23 +108,23 @@ abstract class _CollectController with Store {
   Future<void> addCollect(BangumiItem bangumiItem, {type = 1}) async {
     // [my新增] bgm 注入条目 (详情页, 真实 bgm id) 反查里番区原条目:
     // 收藏操作路由回原条目 (类型本地更新 + bgm POST), 不建重复哈希
-    // 条目、不丢映射。本机已有同 id 收藏 (真实表番条目) 走正常路径。
-    if (getCollectType(bangumiItem) == 0) {
-      final rerouteId = _reverseAdultAssocId(bangumiItem.id);
-      if (rerouteId != null) {
-        final original = _collectCrudRepository.getCollectible(rerouteId);
-        if (original != null) {
-          if (type == 0) {
-            await deleteCollect(original.bangumiItem);
-            return;
-          }
-          if (type != getCollectType(original.bangumiItem)) {
-            await addCollectLocalOnly(original.bangumiItem,
-                type: type, section: 1);
-            await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
-          }
+    // 条目、不丢映射。反查命中即路由 — [my修复] 勿以 getCollectType==0
+    // 为前置: getCollectType 自身带反查回退, 对注入条目恒返回原条目
+    // 类型 (≠0), 该前置会让路由成为死代码, 重复条目照建 (实测复现)。
+    final rerouteId = _reverseAdultAssocId(bangumiItem.id);
+    if (rerouteId != null && rerouteId != bangumiItem.id) {
+      final original = _collectCrudRepository.getCollectible(rerouteId);
+      if (original != null) {
+        if (type == 0) {
+          await deleteCollect(original.bangumiItem);
           return;
         }
+        if (type != getCollectType(original.bangumiItem)) {
+          await addCollectLocalOnly(original.bangumiItem,
+              type: type, section: 1);
+          await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
+        }
+        return;
       }
     }
     if (type == 0) {

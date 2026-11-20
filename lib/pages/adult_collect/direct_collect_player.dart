@@ -2,7 +2,6 @@ import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
-import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/pages/video/video_playback_args.dart';
 import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
@@ -56,37 +55,10 @@ class DirectCollectPlayer {
       if (roads.isEmpty) {
         throw Exception('未获取到播放线路');
       }
-      // 旧格式条目惰性升级: 打开时取到播放列表并判定为系列 →
-      // 把该条目改写为作品条目 (id/名称/锚点), 并合并同作品的其他旧收藏;
-      // 之后播放/历史/收藏均按作品归一。类型沿用被升级条目。
-      BangumiItem playItem = item;
-      if (entry.type != 0) {
-        // 升级前快照 (升级会删兄弟条目, 升级后列表已刷不回旧键归属)
-        final snapshot =
-            List<CollectedBangumi>.of(inject<CollectController>().collectibles);
-        final (status, upgradedItem, _) = await SeriesDetector.upgradeToSeries(
-          pluginName: plugin!.name,
-          item: item,
-          roads: roads,
-          type: entry.type,
-          add: (it, t) => inject<CollectController>()
-              .addCollectLocalOnly(it, type: t, section: 1),
-          delete: (it) =>
-              inject<CollectController>().deleteCollectLocalOnly(it),
-          all: snapshot,
-        );
-        if (status == SeriesDetector.seriesUpgradeCreated) {
-          playItem = upgradedItem;
-          // [my新增] 系列升级换 id 后迁移 bgm 关联 (防关联键失效: 封面
-          // 回退源站图 + bgm 同步寻址断裂); 旧键 = 原条目 + 被合并兄弟
-          final removedIds = <int>{item.id};
-          for (final sibling in SeriesDetector.findSameSeriesSiblings(
-              upgradedItem, snapshot)) {
-            removedIds.add(sibling.bangumiItem.id);
-          }
-          migrateAssociationsAfterUpgrade(upgradedItem, removedIds);
-        }
-      }
+      // [my重构] 点击播放零数据变动 — 旧版此处含"惰性作品化升级"(自动
+      // 建新系列条目+删旧条目+改名), 用户实测反馈为点击即建新条目/原卡
+      // 片延迟消失, 不可预期。升级/合并只在显式入口做 (全部作品化迁移 /
+      // 检查收藏更新两个按钮), 播放动作本身不再改收藏数据。
       // 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集, 旧单集条目=
       // 所收的那集); 有历史时播放页自动恢复上次看到的集数
       var startRoad = 0;
@@ -99,9 +71,9 @@ class DirectCollectPlayer {
       task.withContext((context) => context.pushNamed(
             '/video/',
             arguments: OnlineVideoPlaybackArgs(
-              bangumiItem: playItem,
+              bangumiItem: item,
               plugin: plugin!,
-              title: playItem.nameCn.isNotEmpty ? playItem.nameCn : playItem.name,
+              title: item.nameCn.isNotEmpty ? item.nameCn : item.name,
               src: src,
               roads: roads,
               startEpisode: startEpisode,

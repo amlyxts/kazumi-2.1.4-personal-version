@@ -176,20 +176,31 @@ class FlareSolverrService {
   /// [my新增] 仅凭响应体的挑战判定 (规则引擎 dio 路径拿到的是纯 HTML, 无
   /// 头部/状态码可用时用): CF 显性文案 + 雷池 (SafeLine) JS 壳签名 + 体积启发。
   /// 雷池壳 ~500B, 签名 = JS 跳转 URL 带 ch=1&js= JWT, 体积上限防误伤正常页。
-  static bool isChallengeBody(String html) {
-    if (html.contains('Just a moment') ||
-        html.contains('Attention Required') ||
-        html.contains('cf-challenge') ||
-        html.contains('请稍候') ||
-        html.contains('请等待') ||
-        html.contains('验证您')) {
-      return true;
+  /// [my诊断] challengeMarker 与本判定完全同源, 返回命中标记名供超时
+  /// 日志/转储指明页面卡在哪种挑战 (20261121 bgm 搜索超时排查用)。
+  static String challengeMarker(String html) {
+    const explicit = [
+      'Just a moment',
+      'Attention Required',
+      'cf-challenge',
+      '请稍候',
+      '请等待',
+      '验证您',
+    ];
+    for (final m in explicit) {
+      if (html.contains(m)) return m;
     }
     if (html.contains('ch=1&js=') && html.length < 5000) {
-      return true;
+      return 'ch=1&js=(len<5000)';
     }
-    return _looksChallenged(html);
+    if (_looksChallenged(html)) {
+      return 'challenge-platform(len<20000)';
+    }
+    return '';
   }
+
+  static bool isChallengeBody(String html) =>
+      challengeMarker(html).isNotEmpty;
 
   /// 用持久化 cookies/UA 构造合成 solution (串行闸排队者快速通道
   /// 复用路径): html 为 curl 直取的正页。

@@ -91,11 +91,13 @@ class WebviewPageFetchService {
     // 长度不变才返回 (每轮 1.5s, 即至少多等 1.5s 换完整性)
     var lastLen = -1;
     var sawContent = false;
+    var lastHtml = '';
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
       final html = await _windowsHtml(wv);
       if (html.isEmpty) continue;
       sawContent = true;
+      lastHtml = html;
       if (FlareSolverrService.isChallengeBody(html)) {
         lastLen = -1;
         continue;
@@ -103,11 +105,35 @@ class WebviewPageFetchService {
       if (html.length == lastLen) return html;
       lastLen = html.length;
     }
-    // [my修复] 区分"页面从未加载" (代理/网络死) 与"挑战未自解":
-    // 旧版空页与挑战同文案, 误导排查方向 (20261121 bgm 搜索超时实测)
+    // [my诊断] 超时转储最后一次页面 + 命中标记 — 区分"页面未加载"与
+    // "挑战未自解/内容误伤", 转储文件供离线取证 (20261121 bgm 搜索超时)
+    final dumpPath = await _dumpTimeoutPage(url, lastHtml);
+    final marker = lastHtml.isEmpty
+        ? '页面从未加载'
+        : (FlareSolverrService.challengeMarker(lastHtml).isEmpty
+            ? '无挑战标记'
+            : FlareSolverrService.challengeMarker(lastHtml));
     throw TimeoutException(sawContent
-        ? 'WebviewFetch: 挑战未在时限内自解 (Windows)'
+        ? 'WebviewFetch: 挑战未在时限内自解 (Windows) '
+            '[标记: $marker] 页面转储: $dumpPath'
         : 'WebviewFetch: 页面未加载 (Windows) — 请检查应用代理/网络');
+  }
+
+  /// [my诊断] 超时页面转储 (系统临时目录), 供离线取证
+  static Future<String> _dumpTimeoutPage(String url, String html) async {
+    if (html.isEmpty) return '';
+    try {
+      final u = Uri.parse(url);
+      var safe = '${u.host}${u.path.replaceAll('/', '_')}';
+      safe = safe.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '');
+      if (safe.length > 60) safe = safe.substring(0, 60);
+      final file = File(
+          '${Directory.systemTemp.path}/kazumi_timeout_${safe}_${DateTime.now().millisecondsSinceEpoch % 100000}.html');
+      await file.writeAsString(html, flush: true);
+      return file.path;
+    } catch (_) {
+      return '';
+    }
   }
 
   Future<HeadlessWebview> _initWindows() async {

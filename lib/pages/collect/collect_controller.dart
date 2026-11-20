@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
@@ -191,6 +193,23 @@ abstract class _CollectController with Store {
     }
   }
 
+  /// [my新增] 取消收藏联动 bgm 网页删除 — API 无删除端点, 映射寻址到
+  /// bgmId 时经 webview 通道移除 bgm 网站收藏 (Windows/iOS webview 通
+  /// 道)。返回 false = 无映射/平台不支持/删除失败, 调用方按语境提示。
+  Future<bool> removeCollectFromBgmWeb(BangumiItem bangumiItem) async {
+    final assoc = BgmWebService.loadMap()[bangumiItem.id.toString()];
+    final bgmId = assoc == null ? null : BgmWebService.mapBgmId(assoc);
+    if (bgmId == null || !BgmWebService.webviewFetchSupported) {
+      return false;
+    }
+    try {
+      return await BgmWebService.removeSubjectCollectWeb(bgmId);
+    } catch (e) {
+      KazumiLogger().w('Collect: bgm web remove failed id=$bgmId', error: e);
+      return false;
+    }
+  }
+
   Future<void> _deleteCollectLocally(BangumiItem bangumiItem) async {
     await _collectCrudRepository.deleteCollectible(bangumiItem.id);
     await GStorage.appendCollectChange(
@@ -199,6 +218,9 @@ abstract class _CollectController with Store {
       type: 5,
     );
     loadCollectibles();
+    // [my新增] 取消收藏联动 bgm 网页删除 (后台进行, 不阻塞本地流程;
+    // 无映射/非 webview 平台静默跳过)
+    unawaited(removeCollectFromBgmWeb(bangumiItem));
   }
 
   Future<_BangumiDeleteSyncAction?> _resolveBangumiDeleteSyncAction(

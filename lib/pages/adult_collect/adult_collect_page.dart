@@ -361,20 +361,15 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     }
     final target = targetEntry?.bangumiItem ?? item;
     if (type == CollectType.none) {
-      // [my新增] bgm 联动删除: API 无删除端点 (实测 405/404), 走 webview
-      // GET /subject/{id}/remove?gh= (eraseSubjectCollect 复刻, GET 不触
-      // 发指纹墙)
-      final bgmId = _resolveBgmSyncId(target, entry: targetEntry);
+      // [my重构] 取消收藏联动 bgm 网页删除收口到
+      // CollectController.removeCollectFromBgmWeb (详情页取消追/源搜索
+      // 取消收藏同款语义, 平台门控 webviewFetchSupported 覆盖 iOS)
       await _collectController.deleteCollectLocalOnly(target);
       if (mounted) KazumiDialog.showToast(message: '已取消收藏');
-      if (bgmId != null && Platform.isWindows) {
-        final removed = await BgmWebService.removeSubjectCollectWeb(bgmId);
-        if (mounted) {
-          KazumiDialog.showToast(
-              message: removed
-                  ? '已在 bgm 同步删除收藏'
-                  : 'bgm 删除未成功 (可网页端手动删)');
-        }
+      final removed =
+          await _collectController.removeCollectFromBgmWeb(target);
+      if (mounted && removed) {
+        KazumiDialog.showToast(message: '已在 bgm 同步删除收藏');
       }
       return;
     }

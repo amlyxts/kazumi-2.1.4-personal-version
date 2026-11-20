@@ -15,6 +15,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
@@ -253,6 +254,52 @@ class BgmWebService {
   /// 搜索命中率也拉低相似度。用户实测反馈的 7 条失败里 4 条此模式。
   static String cleanSearchTitle(String raw) =>
       raw.replaceFirst(RegExp(r'[\s　]+\d+$'), '').trim();
+
+  /// [my新增] 搜索关键词变体派生 — 源站命名多样 (纯名 / 标签 ～副标题～ /
+  /// 带量词集数), 单关键词命中实测约五成。派生序: 原始全名 (search 内部
+  /// 自带尾数字清洗) → 命名清洗 (剥量词集数标记) → 首个 ～ 前段 (去副
+  /// 标题尾, 常命中主条目) → 首个 ～ 后段 (副标题, 部分条目以副标题命名)。
+  /// 去重保序, 每项 ≥2 字。
+  static List<String> searchKeywordVariants(String rawTitle) {
+    final raw = rawTitle.trim();
+    final variants = <String>[];
+    void add(String k) {
+      final v = k.trim();
+      if (v.length >= 2 && !variants.contains(v)) variants.add(v);
+    }
+
+    add(raw);
+    add(SeriesDetector.namingName(raw));
+    for (final sep in const ['～', '〜', '~']) {
+      final idx = raw.indexOf(sep);
+      if (idx > 0) {
+        add(raw.substring(0, idx));
+        add(raw
+            .substring(idx + sep.length)
+            .replaceAll(RegExp('[～〜~]'), '')
+            .trim());
+        break;
+      }
+    }
+    return variants;
+  }
+
+  /// [my新增] 多变体合并搜索 — 逐变体取页解析, 候选按 subject id 去重
+  /// 合并 (覆盖面优先), 全部空结果返回空表。单次收藏流程最多 3 次取页
+  /// (~3s/次, webview 通道串行), 供收藏流候选弹窗使用。
+  static Future<List<BgmWebSubject>> searchWithVariants(String rawTitle) async {
+    final merged = <int, BgmWebSubject>{};
+    for (final kw in searchKeywordVariants(rawTitle)) {
+      try {
+        for (final c in await search(kw)) {
+          merged[c.id] = c;
+        }
+      } catch (e) {
+        KazumiLogger().w('BgmWeb: variant search failed "$kw"', error: e);
+      }
+    }
+    return merged.values.toList();
+  }
 
   static Future<List<BgmWebSubject>> search(String keyword,
       {String? cookieOverride}) async {

@@ -6,6 +6,7 @@ import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_repair.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
+import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/webdav.dart';
 import 'package:kazumi/repositories/collect_crud_repository.dart';
@@ -56,7 +57,18 @@ abstract class _CollectController with Store {
   }
 
   int getCollectType(BangumiItem bangumiItem) {
-    return _collectCrudRepository.getCollectType(bangumiItem.id);
+    final type = _collectCrudRepository.getCollectType(bangumiItem.id);
+    if (type != 0) return type;
+    // [my新增] bgm 注入条目 (详情页, 真实 bgm id) 反查里番区原条目类型:
+    // 本地收藏键是哈希 id, 按真实 id 直查必得未追 — 经映射路由回原条目
+    final hashId = BgmWebService.reverseCollectId(bangumiItem.id);
+    if (hashId == null) return 0;
+    return _collectCrudRepository.getCollectType(hashId);
+  }
+
+  /// [my新增] bgm 注入条目反查里番区存活原条目 (哈希 id)。null = 无。
+  int? _reverseAdultAssocId(int bgmId) {
+    return BgmWebService.reverseCollectId(bgmId);
   }
 
   /// [my修改] 仅本地收藏 (跳过 Bangumi 同步): 用于无真实 bangumi id 的
@@ -94,6 +106,27 @@ abstract class _CollectController with Store {
 
   @action
   Future<void> addCollect(BangumiItem bangumiItem, {type = 1}) async {
+    // [my新增] bgm 注入条目 (详情页, 真实 bgm id) 反查里番区原条目:
+    // 收藏操作路由回原条目 (类型本地更新 + bgm POST), 不建重复哈希
+    // 条目、不丢映射。本机已有同 id 收藏 (真实表番条目) 走正常路径。
+    if (getCollectType(bangumiItem) == 0) {
+      final rerouteId = _reverseAdultAssocId(bangumiItem.id);
+      if (rerouteId != null) {
+        final original = _collectCrudRepository.getCollectible(rerouteId);
+        if (original != null) {
+          if (type == 0) {
+            await deleteCollect(original.bangumiItem);
+            return;
+          }
+          if (type != getCollectType(original.bangumiItem)) {
+            await addCollectLocalOnly(original.bangumiItem,
+                type: type, section: 1);
+            await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
+          }
+          return;
+        }
+      }
+    }
     if (type == 0) {
       await deleteCollect(bangumiItem);
       return;

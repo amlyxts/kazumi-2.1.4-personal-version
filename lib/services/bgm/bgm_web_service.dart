@@ -447,6 +447,25 @@ class BgmWebService {
     return entry.bgmAssoc ?? loadMap()[entry.bangumiItem.id.toString()];
   }
 
+  /// [my新增] bgm id 反查里番区存活收藏的哈希 id (条目自带 bgmAssoc
+  /// 优先, 回退本机 map 键)。供详情页 (注入的真实 bgm id 条目) 把收藏
+  /// 状态/操作路由回原条目。null = 无对应收藏。
+  static int? reverseCollectId(int bgmId) {
+    final collectibles = GStorage.collectibles;
+    for (final c in collectibles.values) {
+      final assoc = c.bgmAssoc;
+      if (assoc != null && mapBgmId(assoc) == bgmId) {
+        return c.bangumiItem.id;
+      }
+    }
+    for (final e in loadMap().entries) {
+      if (mapBgmId(e.value) != bgmId) continue;
+      final keyId = int.tryParse(e.key);
+      if (keyId != null && collectibles.containsKey(keyId)) return keyId;
+    }
+    return null;
+  }
+
   /// [my重构] 映射条目字段读取收口 — 解除页/合并逻辑/同步寻址各处重复
   /// 的 '(v['x'] as T?)' 动态类型解析统一走这两个读法。
   static int? mapBgmId(Map<String, dynamic> v) => (v['bgmId'] as num?)?.toInt();

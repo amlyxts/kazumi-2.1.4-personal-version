@@ -56,6 +56,47 @@ void main() {
       expect(result.isSeries, isFalse);
     });
 
+    test('detects head-tag series (标签 ～副标题～ naming, short shared prefix)',
+        () {
+      // 相邻公共前缀仅 "so_low ～" (相似度 ≈0.4 < 0.7), 旧判定漏判;
+      // 头标签兜底: 全体标题共享 "so_low" 头 → 系列, 锚点=最老一集
+      final result = SeriesDetector.detect([
+        _road([
+          ('https://x.me/watch?v=408844', 'so_low ～雙胞胎姐妹的葛4～'),
+          ('https://x.me/watch?v=408300', 'so_low ～傲嬌妹妹與圖書館～'),
+        ]),
+      ]);
+
+      expect(result.isSeries, isTrue);
+      expect(result.seriesName, 'so_low');
+      expect(result.anchorUrl, 'https://x.me/watch?v=408300');
+      expect(result.chapterCount, 2);
+    });
+
+    test('head-tag rule requires uniform tag across all titles', () {
+      final result = SeriesDetector.detect([
+        _road([
+          ('https://x.me/watch?v=408844', 'so_low ～雙胞胎姐妹的葛4～'),
+          ('https://x.me/watch?v=408300', '別的作者作品'),
+        ]),
+      ]);
+
+      expect(result.isSeries, isFalse);
+    });
+
+    test('head-tag series siblings match by prefix rule', () {
+      expect(
+        SeriesDetector.sameSeriesName(
+            'so_low', 'so_low ～雙胞胎姐妹的葛4～'),
+        isTrue,
+      );
+      expect(
+        SeriesDetector.sameSeriesName(
+            'so_low', 'so_low ～傲嬌妹妹與圖書館～'),
+        isTrue,
+      );
+    });
+
     test('single chapter is not a series', () {
       final result = SeriesDetector.detect([
         _road([('https://x.me/watch?v=408844', '某个单集作品')]),

@@ -300,19 +300,20 @@ class SeriesDetector {
       pairs++;
     }
     if (pairs == 0 || ratioSum / pairs < seriesPrefixRatio) {
+      // [my升级] 头标签形态兜底判定 (见 _headTag 注释): 全体标题共享
+      // 同一头标签 (首个 ～ 前的段) → 判系列, 系列名 = 头标签
+      final tag = _uniformHeadTag(titles);
+      if (tag != null) {
+        return SeriesDetectResult(
+          isSeries: true,
+          anchorUrl: _anchorFor(urls),
+          seriesName: tag,
+          chapterCount: urls.length,
+        );
+      }
       return SeriesDetectResult(isSeries: false, chapterCount: urls.length);
     }
-    // 锚点 = 视频参数最小的链接 (列表新→旧 ⇒ 最小 id = 最老一集);
-    // 链接无数字参数时退化为列表末项 (同为新→旧排序假设)
-    var anchor = urls.last;
-    int? minId;
-    for (final url in urls) {
-      final id = _videoParam(url);
-      if (id != null && (minId == null || id < minId)) {
-        minId = id;
-        anchor = url;
-      }
-    }
+    final anchor = _anchorFor(urls);
     final name = _seriesName(compareTitles);
     return SeriesDetectResult(
       isSeries: name.isNotEmpty,
@@ -322,12 +323,62 @@ class SeriesDetector {
     );
   }
 
+  /// 锚点 = 视频参数最小的链接 (列表新→旧 ⇒ 最小 id = 最老一集);
+  /// 链接无数字参数时退化为列表末项 (同为新→旧排序假设)
+  static String _anchorFor(List<String> urls) {
+    var anchor = urls.last;
+    int? minId;
+    for (final url in urls) {
+      final id = _videoParam(url);
+      if (id != null && (minId == null || id < minId)) {
+        minId = id;
+        anchor = url;
+      }
+    }
+    return anchor;
+  }
+
   static int _commonPrefix(String a, String b) {
     var n = 0;
     while (n < a.length && n < b.length && a[n] == b[n]) {
       n++;
     }
     return n;
+  }
+
+  // ====== [my升级] 头标签系列形态 (副标题命名) ======
+  // 站点部分系列用 "标签 ～副标题～" 命名 (实测: so_low ～雙胞胎姐妹的
+  // 葛4～ / so_low ～傲嬌妹妹與圖書館～), 各集副标题完全不同 → 相邻公共
+  // 前缀相似度 (≈0.4) 低于阈值 0.7, 旧判定漏判为非系列, 各集各自成
+  // 条目永不合并。补信号: 全体标题在首个 ～ 前共享同一头标签 (≥2 字)
+  // → 判系列, 系列名 = 头标签 (sameSeriesName 前缀规则天然匹配同标签
+  // 各集)。已知取舍: 同圈复数系列共享头标签时会被归并 (与站点系列页
+  // 口径一致, 用户确认此两集为同系列)。
+  static const List<String> _headTagSeparators = ['～', '〜', '~'];
+
+  /// 标题的头标签: 首个 ～ 类分隔符前的段 (trim, ≥2 字); 无分隔符或
+  /// 段过短返回 null (该标题不参与头标签判定)。
+  static String? _headTag(String title) {
+    for (final sep in _headTagSeparators) {
+      final idx = title.indexOf(sep);
+      if (idx > 0) {
+        final head = title.substring(0, idx).trim();
+        if (head.length >= 2) return head;
+      }
+    }
+    return null;
+  }
+
+  /// 全体标题共享同一头标签 → 返回头标签; 任一标题无头标签或标签
+  /// 不一致 → null (非头标签形态)。
+  static String? _uniformHeadTag(List<String> titles) {
+    if (titles.isEmpty) return null;
+    final tag = _headTag(titles.first);
+    if (tag == null) return null;
+    for (final t in titles.skip(1)) {
+      if (_headTag(t) != tag) return null;
+    }
+    return tag;
   }
 
   static int? _videoParam(String url) {

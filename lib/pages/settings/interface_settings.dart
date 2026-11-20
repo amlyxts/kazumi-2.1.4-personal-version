@@ -5,6 +5,7 @@ import 'package:kazumi/bean/settings/settings_dropdown_tile.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/utils/constants.dart';
 import 'package:kazumi/utils/device.dart';
 
 class InterfaceSettingsPage extends StatefulWidget {
@@ -16,6 +17,9 @@ class InterfaceSettingsPage extends StatefulWidget {
 
 class _InterfaceSettingsPageState extends State<InterfaceSettingsPage> {
   late bool showRating;
+  // [my新增] 里番内容显隐开关: 初值用当前生效值 (kSupportsR18Tabs 已含
+  // 平台基线兜底), 切换写显式值; 入口页签为启动期挂载, 重启生效
+  late bool showAdultTabs = kSupportsR18Tabs;
   late String defaultPage;
   late CollectLayout _defaultCollectLayout;
   bool _savingCollectLayout = false;
@@ -99,6 +103,20 @@ class _InterfaceSettingsPageState extends State<InterfaceSettingsPage> {
               title: Text('显示评分'),
               description: Text('关闭后隐藏概览和番剧列表中的评分信息'),
               initialValue: showRating,
+            ),
+            // [my新增] 里番内容显隐开关 — 关=仅表番, 开=表番+里番;
+            // iOS 基线关、桌面基线开, 未写入时回退平台基线
+            SettingsTile.switchTile(
+              leading: Icons.travel_explore_rounded,
+              onToggle: (value) async {
+                showAdultTabs = value ?? !showAdultTabs;
+                await GStorage.putSetting<bool>(
+                    SettingsKeys.showAdultTabs, showAdultTabs);
+                setState(() {});
+              },
+              title: Text('显示里番内容'),
+              description: Text('开启后显示里番收藏与源搜索入口 · 重启应用生效'),
+              initialValue: showAdultTabs,
             ),
           ]),
           if (isDesktop())

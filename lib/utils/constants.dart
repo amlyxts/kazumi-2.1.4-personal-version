@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:kazumi/request/config/api_endpoints.dart';
+import 'package:kazumi/services/storage/storage.dart';
 
 class StyleString {
   static const double cardSpace = 8;
@@ -188,10 +189,20 @@ final bool kDisableCaptchaOcr = Platform.isIOS;
 // 防存量配置在启动时生效), 低清片源色带交给源站画质本身。
 final bool kDisablePlayerDeband = Platform.isIOS;
 
-/// [my修改] R18 相关页签 (源直连搜索 / 里番收藏) 不加入 iOS 构建 —
-/// iOS 定位为纯表番观看端 (数据不受影响: 里番收藏经 WebDAV 同步在库,
-/// 只是不展示页签; 追番视图本就过滤 section=1)。
-final bool kSupportsR18Tabs = !Platform.isIOS;
+/// [my修改] R18 相关页签 (源直连搜索 / 里番收藏) 显隐: 平台基线
+/// (iOS 默认仅表番, 桌面默认全开) + 用户设置覆盖 (showAdultTabs,
+/// 未写入时回退平台基线, 写入后恒用显式值), 改动重启生效。数据层
+/// 不受影响: 里番收藏经 WebDAV 同步在库, 只是不展示入口; 追番视图
+/// 本就过滤 section=1。getter 兜底: 设置框未初始化 (单测/极早期
+/// 访问) 时回退平台基线。
+bool get kSupportsR18Tabs {
+  try {
+    final raw = GStorage.getSettingRaw(SettingsKeys.showAdultTabs);
+    return raw ?? !Platform.isIOS;
+  } catch (_) {
+    return !Platform.isIOS;
+  }
+}
 
 /// [my修改] 播放器外挂字幕/双语同显菜单仅非 iOS 平台 — 字幕功能服务于
 /// 本地文件日语学习场景 (kitsunekko 日字), iOS 端不提供入口。

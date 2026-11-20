@@ -696,6 +696,16 @@ class SettingsKeys {
     group: SettingGroup.misc,
   );
 
+  // [my新增] 里番内容显隐开关: 关=仅表番 (隐藏里番收藏/源搜索入口),
+  // 开=表番+里番。基线随平台 (iOS 默认关, 桌面默认开) — 键默认值仅
+  // 占位, 真实平台基线在 kSupportsR18Tabs getter 用 getSettingRaw 兜底
+  // (未写入时回退平台基线)。每设备独立决策, 不入设置云同步。
+  static const showAdultTabs = SettingKey<bool>(
+    'showAdultTabs',
+    false,
+    group: SettingGroup.misc,
+  );
+
   // [my新增] 里番区随机选片: 抽取/跳过历史 (JSON) 与全局衰减标记
   static const adultRandomPickHistory = SettingKey<String>(
     'adultRandomPickHistory',
@@ -908,6 +918,7 @@ class SettingsKeys {
     directSearchPageCache,
     adultRandomPickHistory,
     hideDirectHistory,
+    showAdultTabs,
     downloadDanmaku,
     downloadDirectory,
     downloadDirectoryBookmark,
@@ -932,6 +943,8 @@ class SettingsKeys {
     // [my] 隐藏直连历史: 各设备独立开关 (iOS 开/Windows 关是典型组合),
     // 同步会互相覆盖
     'hideDirectHistory',
+    // [my] 里番内容显隐: 同为每设备决策 (iOS 基线关/桌面基线开)
+    'showAdultTabs',
     'bangumiAccessToken',
     'proxyConfigured',
     'shortcutDialogShown',

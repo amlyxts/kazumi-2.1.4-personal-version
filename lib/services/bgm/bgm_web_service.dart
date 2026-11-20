@@ -111,12 +111,18 @@ class BgmWebService {
         'bgm 登录失败: 5 次尝试后仍未成功 (bgm 对非浏览器指纹强制验证码; 请改用手动贴 cookie: F12 → 网络 → 复制 Cookie 头)');
   }
 
+  /// [my新增] webview 取页通道支持平台 — bgm 搜索共享登录态走此通道
+  /// (Windows = WebView2; iOS = flutter_inappwebview, 登录页与 headless
+  /// 共享默认 cookie store)。其余平台走 curl + cookie。
+  static bool get webviewFetchSupported =>
+      Platform.isWindows || Platform.isIOS;
+
   /// [核心] 使用前自动检查: cookie 空/失效 → 用存储的账号自动重登。
   /// 账号未配置时抛异常 (调用方引导填写)。返回可用 cookie。
   static Future<String> ensureCookie() async {
-    // [my方案] Windows 搜索走 WebView 共享登录会话, 无需 cookie;
-    // 自动登录 (webLogin) 被 bgm 指纹反爬封死, 保留给非 Windows
-    if (Platform.isWindows) return '';
+    // [my方案] webview 通道平台搜索走共享登录会话, 无需 cookie;
+    // 自动登录 (webLogin) 被 bgm 指纹反爬封死, 保留给其余平台
+    if (webviewFetchSupported) return '';
     final cookie = _cookie;
     if (cookie.isNotEmpty) {
       try {
@@ -254,7 +260,7 @@ class BgmWebService {
     final encoded = Uri.encodeComponent(keyword);
     final url = 'https://bgm.tv/subject_search/$encoded?cat=2';
     String html;
-    if (Platform.isWindows) {
+    if (webviewFetchSupported) {
       try {
         html = await WebviewPageFetchService.instance.fetchHtml(url);
         KazumiLogger().i(

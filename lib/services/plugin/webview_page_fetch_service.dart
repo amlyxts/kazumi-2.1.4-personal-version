@@ -28,6 +28,12 @@ class WebviewPageFetchService {
   PlatformHeadlessInAppWebView? _mobileWebview;
   HeadlessWebview? _windowsWebview;
   bool _windowsEnvReady = false;
+  String? _mobileUa;
+
+  /// [my新增] 移动端 headless WebView 的 UA (惰性生成, 进程内稳定)。
+  /// bgm 登录 WebView 用同一 UA — bgm 反爬可能把会话与 UA 绑定, 两侧
+  /// 一致登录态才被搜索通道复用。
+  String get mobileUa => _mobileUa ??= getRandomUA();
 
   bool get _supported =>
       Platform.isWindows ||
@@ -162,7 +168,7 @@ class WebviewPageFetchService {
     final wv = PlatformHeadlessInAppWebView(
       PlatformHeadlessInAppWebViewCreationParams(
         initialSettings: InAppWebViewSettings(
-          userAgent: getRandomUA(),
+          userAgent: mobileUa,
           cacheEnabled: true,
           // 取 HTML 不需要图片渲染; 脚本 (挑战求解) 必须放行
           blockNetworkImage: true,

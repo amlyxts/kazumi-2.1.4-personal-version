@@ -158,7 +158,8 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
             const SizedBox(width: 10),
             // [my新增] 内嵌浏览器登录: 真指纹过 bgm 反爬, 登录成功
             // 自动提取 cookie (含 httpOnly chii_auth) 入库
-            if (Platform.isWindows)
+            // [my新增] iOS 移植同款入口 (InAppWebView + CookieManager)
+            if (Platform.isWindows || Platform.isIOS)
               ElevatedButton(
                 onPressed: _loginViaWebview,
                 child: const Text('浏览器登录自动取'),

@@ -688,14 +688,9 @@ class SettingsKeys {
     '',
     group: SettingGroup.proxy,
   );
-  // [my新增] 隐藏直连(里番来源)历史: 开启后历史页全部/在线/缓存三档
-  // 均不显示直连条目, "直连"档不出现 — 双平台通用 (默认关)
-  static const hideDirectHistory = SettingKey<bool>(
-    'hideDirectHistory',
-    false,
-    group: SettingGroup.misc,
-  );
-
+  // [my重构] 原独立键 hideDirectHistory (隐藏直连历史) 已退役并入
+  // showAdultTabs 里番总开关: 总闸关 = 历史强制隐直连条目且"直连"档
+  // 随之隐藏; 键定义移除, 存量框值留存无副作用。
   // [my新增] 里番内容显隐开关: 关=仅表番 (隐藏里番收藏/源搜索入口),
   // 开=表番+里番。基线随平台 (iOS 默认关, 桌面默认开) — 键默认值仅
   // 占位, 真实平台基线在 kSupportsR18Tabs getter 用 getSettingRaw 兜底
@@ -917,7 +912,6 @@ class SettingsKeys {
     webDavSettingsSyncUpdatedAt,
     directSearchPageCache,
     adultRandomPickHistory,
-    hideDirectHistory,
     showAdultTabs,
     downloadDanmaku,
     downloadDirectory,
@@ -940,10 +934,8 @@ class SettingsKeys {
   /// [my新增] 设置云同步排除名单: 敏感凭据/一次性流程标记/平台相关项
   /// 不入云 (跨设备指错路径或泄露凭据)。
   static const Set<String> settingsSyncExcluded = {
-    // [my] 隐藏直连历史: 各设备独立开关 (iOS 开/Windows 关是典型组合),
-    // 同步会互相覆盖
-    'hideDirectHistory',
-    // [my] 里番内容显隐: 同为每设备决策 (iOS 基线关/桌面基线开)
+    // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
+    // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
     'showAdultTabs',
     'bangumiAccessToken',
     'proxyConfigured',

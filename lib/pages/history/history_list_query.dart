@@ -1,5 +1,4 @@
 import 'package:kazumi/modules/history/history_module.dart';
-import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/constants.dart';
 
 enum HistorySourceFilter {
@@ -20,9 +19,12 @@ enum HistorySourceFilter {
       history.episodePageUrl.contains('watch?v=');
 
   // [my修复] iOS 强制恒隐藏直连条目 (纯表番端设计): 同步来的里番历史
-  // 此前在 iOS 裸奔 (设置无开关且默认关), 现平台强制 + 设置双门控。
-  static bool get _hideDirect =>
-      !kSupportsR18Tabs || kHideDirectHistory;
+  // 此前在 iOS 裸奔 (设置无开关且默认关)。
+  // [my重构] 直连条目显隐并入里番总开关 (kSupportsR18Tabs = 平台基线 ×
+  // showAdultTabs 设置): 总闸关 → 三档强制隐直连且"直连"档不显示;
+  // 总闸开 → 直连条目正常显示。原独立开关 hideDirectHistory 退役,
+  // 存量键值留存设置框无副作用。
+  static bool get _hideDirect => !kSupportsR18Tabs;
 
   bool _matches(History history) => switch (this) {
         all => _hideDirect ? !isDirect(history) : true,
@@ -36,11 +38,8 @@ enum HistorySourceFilter {
       };
 }
 
-/// [my修改] 隐藏直连历史改为设置项 (默认关, 双平台通用):
-/// 开启后三档均滤直连条目且"直连"档不显示 — 原方案A为 iOS 硬编码,
-/// 用户要求可在任意平台自行开关。
-bool get kHideDirectHistory =>
-    GStorage.getSetting(SettingsKeys.hideDirectHistory);
+/// [my重构] 原独立开关 hideDirectHistory (及其顶层 getter) 并入里番
+/// 总开关 kSupportsR18Tabs, 本文件不再单独读取设置。
 
 class HistoryDateGroup {
   HistoryDateGroup._(this.date, this.entries);

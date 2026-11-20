@@ -35,9 +35,6 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
   late bool playResume;
   late bool showPlayerError;
   late bool privateMode;
-
-  /// [my新增] 隐藏直连历史 (默认关)
-  late bool hideDirectHistory;
   late bool playerDebugMode;
   late bool playerDisableAnimations;
   late bool forceAdBlocker;
@@ -74,8 +71,6 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
         GStorage.getSetting<bool>(SettingsKeys.androidAutoEnterPIP);
     playResume = GStorage.getSetting<bool>(SettingsKeys.playResume);
     privateMode = GStorage.getSetting<bool>(SettingsKeys.privateMode);
-    hideDirectHistory =
-        GStorage.getSetting<bool>(SettingsKeys.hideDirectHistory);
     showPlayerError = GStorage.getSetting<bool>(SettingsKeys.showPlayerError);
     playerDebugMode = GStorage.getSetting<bool>(SettingsKeys.playerDebugMode);
     autoPlayNext = GStorage.getSetting<bool>(SettingsKeys.autoPlayNext);
@@ -603,23 +598,9 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 description: Text('不保留观看记录'),
                 initialValue: privateMode,
               ),
-              // [my新增] 隐藏直连历史: 三档过滤 + 直连档隐藏 (双平台)
-              // [my调整] iOS 恒隐藏直连条目 (kSupportsR18Tabs=false 即无直连
-              // 来源), 开关无意义不显示
-              if (kSupportsR18Tabs)
-                SettingsTile.switchTile(
-                  leading: Icons.hide_image_outlined,
-                  onToggle: (value) async {
-                    hideDirectHistory = value ?? !hideDirectHistory;
-                    await GStorage.putSetting<bool>(
-                        SettingsKeys.hideDirectHistory, hideDirectHistory);
-                    setState(() {});
-                  },
-                  title: Text('隐藏直连历史'),
-                  description: Text(
-                      '历史页不显示源直连来源的观看记录 (含全部/在线/缓存视图)'),
-                  initialValue: hideDirectHistory,
-                ),
+              // [my重构] 原「隐藏直连历史」独立开关退役 — 直连条目显隐
+              // 并入界面设置的里番总开关 showAdultTabs (总闸关=历史强制
+              // 隐直连), 不再单独提供细粒度开关
             ],
           ),
           SettingsSection(

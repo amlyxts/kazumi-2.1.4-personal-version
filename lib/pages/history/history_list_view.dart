@@ -153,10 +153,10 @@ class _HistoryListViewState extends State<HistoryListView> {
                             runSpacing: 8,
                             children: [
                               for (final source in HistorySourceFilter.values)
-                                // [my新增] 直连档筛签: iOS 不显示 (强制恒隐藏),
-                                // 其他平台跟随"隐藏直连历史"开关
+                                // [my重构] 直连档筛签跟随里番总开关
+                                // (kSupportsR18Tabs, 总闸关=强制隐直连)
                                 if (source != HistorySourceFilter.direct ||
-                                    (kSupportsR18Tabs && !kHideDirectHistory))
+                                    kSupportsR18Tabs)
                                   _filter(source),
                             ],
                           ),

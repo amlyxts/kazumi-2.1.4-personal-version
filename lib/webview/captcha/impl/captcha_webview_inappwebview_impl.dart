@@ -12,6 +12,39 @@ class CaptchaWebviewInAppWebviewImpl
   String _currentCaptchaImageXpath = '';
   String _currentInputXpath = '';
 
+  // [my新增] bgm 登录态保护 — 全仓 inappwebview 共享默认持久 cookie
+  // store, 验证码链 loadPage 前后的 deleteAllCookies() 会连带清掉 bgm
+  // 登录 cookie (chii_auth 等), bgm 搜索会话随之失效。清前抓取 bgm.tv
+  // 域 cookie, 清后原样回填 (httpOnly 经原生 WKHTTPCookieStore 通道
+  // 可还原)。Windows 的 WebView2 通道不走此处, 行为不变。
+  static const _bgmCookieOrigin = 'https://bgm.tv';
+
+  Future<void> _clearCookiesPreservingBgm() async {
+    try {
+      final cookieManager =
+          PlatformCookieManager(const PlatformCookieManagerCreationParams());
+      var bgmCookies = const <Cookie>[];
+      try {
+        bgmCookies =
+            await cookieManager.getCookies(url: WebUri(_bgmCookieOrigin));
+      } catch (_) {}
+      await cookieManager.deleteAllCookies();
+      for (final c in bgmCookies) {
+        try {
+          await cookieManager.setCookie(
+            url: WebUri(_bgmCookieOrigin),
+            name: c.name,
+            value: c.value ?? '',
+            path: c.path ?? '/',
+            domain: c.domain,
+            isSecure: c.isSecure,
+            isHttpOnly: c.isHttpOnly,
+          );
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   @override
   Future<void> init() async {
     _headlessWebView ??= PlatformHeadlessInAppWebView(
@@ -264,11 +297,8 @@ if (!_checkForCaptcha()) {
     buttonWasClicked = false;
     _registerHandlers();
     await _addCaptchaUserScript();
-    try {
-      await PlatformCookieManager(const PlatformCookieManagerCreationParams())
-          .deleteAllCookies();
-      logEventController.add('[Captcha WebView] Cookies cleared before load');
-    } catch (_) {}
+    await _clearCookiesPreservingBgm();
+    logEventController.add('[Captcha WebView] Cookies cleared before load');
     await webviewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
 
@@ -280,11 +310,8 @@ if (!_checkForCaptcha()) {
     buttonWasClicked = false;
     _registerHandlers();
     await _addButtonClickUserScript(buttonXpath);
-    try {
-      await PlatformCookieManager(const PlatformCookieManagerCreationParams())
-          .deleteAllCookies();
-      logEventController.add('[Captcha WebView] Cookies cleared before load');
-    } catch (_) {}
+    await _clearCookiesPreservingBgm();
+    logEventController.add('[Captcha WebView] Cookies cleared before load');
     await webviewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
 
@@ -296,11 +323,8 @@ if (!_checkForCaptcha()) {
     buttonWasClicked = false;
     _registerHandlers();
     await _addCustomScriptUserScript(script);
-    try {
-      await PlatformCookieManager(const PlatformCookieManagerCreationParams())
-          .deleteAllCookies();
-      logEventController.add('[Captcha WebView] Cookies cleared before load');
-    } catch (_) {}
+    await _clearCookiesPreservingBgm();
+    logEventController.add('[Captcha WebView] Cookies cleared before load');
     await webviewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
 
@@ -520,10 +544,7 @@ if (!_checkAndClick()) {
     captchaWasFound = false;
     buttonWasClicked = false;
     _handlersRegistered = false;
-    try {
-      PlatformCookieManager(const PlatformCookieManagerCreationParams())
-          .deleteAllCookies();
-    } catch (_) {}
+    unawaited(_clearCookiesPreservingBgm());
     try {
       captchaImageFoundController.close();
       captchaDisappearedController.close();

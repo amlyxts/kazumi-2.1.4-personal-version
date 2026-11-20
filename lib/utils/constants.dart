@@ -181,9 +181,11 @@ final bool kSupportsLocalVideo = !(Platform.isAndroid || Platform.isIOS);
 // 启动强制 off, mpv 不再加载任何超分着色器。
 final bool kDisableSuperResolution = Platform.isIOS;
 
-// [my修改] 验证码 OCR 自动识别在 iOS 上禁用 (外部 OCR 渠道依赖 + 移动端 WebView
-// 截图链路不稳), 入口隐藏且服务端短路, 验证码回落手动输入。
-final bool kDisableCaptchaOcr = Platform.isIOS;
+// [my修改] 验证码 OCR 自动识别 iOS 启用 (20261120): 外部 OCR 渠道为用户
+// 配置的 HTTP API, iOS 可用; 移动端 WebView 截图链待实机验证 — OCR 失效
+// 时回落弹窗手输 (source_captcha_flow 既有结构: 手输面板为基线, 最多
+// 自动 3 张后交回手输焦点), 与桌面行为一致。
+final bool kDisableCaptchaOcr = false;
 
 // [my修改] 去色带 deband 在 iOS 上禁用 (开关随超分设置页一并隐藏, 此门控
 // 防存量配置在启动时生效), 低清片源色带交给源站画质本身。

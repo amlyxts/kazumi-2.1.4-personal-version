@@ -15,3 +15,6 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # [my新增] 手动诊断工具与 CI 排除约定对齐 (manual_z_ 前缀, flutter test
+    # --exclude-tags=manual 不跑它们), 不参与 analyze 门槛
+    - test/manual_z_*.dart

@@ -40,6 +40,11 @@ class BangumiItem {
   // Calendar metadata is separate from counted user tags and is not persisted.
   final List<String> metaTags;
   BangumiInterest? interest;
+  // [my新增] nsfw 标记 (瞬态, 不加 @HiveField — Hive 结构不动、不落盘、
+  // 旧数据无感知)。认证详情/收藏流返回 nsfw:true 时置位, 收集路由据此
+  // 把真实 bgm id 的 nsfw 条目分流入里番区 (非认证 API 对 nsfw 条目 404,
+  // 实际来源=认证详情/收藏流, 全局解析即可覆盖)。
+  bool nsfwFlag = false;
 
   BangumiItem({
     required this.id,
@@ -135,7 +140,7 @@ class BangumiItem {
       interest =
           BangumiInterest.fromJson(Map<String, dynamic>.from(interestRaw));
     }
-    return BangumiItem(
+    final item = BangumiItem(
       id: json['id'],
       type: json['type'] ?? 2,
       name: json['name'] ?? '',
@@ -174,5 +179,8 @@ class BangumiItem {
           : const [],
       interest: interest,
     );
+    // [my新增] 瞬态 nsfw 位 (见字段声明注释)
+    item.nsfwFlag = json['nsfw'] == true;
+    return item;
   }
 }

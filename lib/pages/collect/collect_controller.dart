@@ -129,6 +129,24 @@ abstract class _CollectController with Store {
         return;
       }
     }
+    // [my新增] nsfw 分流 (防错误同步核心): 真实 bgm id 的 nsfw 条目 (认证
+    // 详情/收藏流 fromJson 置位, 详情页 CollectButton/历史页/候选流任何入口
+    // 到达) 一律落里番区 (section=1) 并同步 bgm (nsfw 收藏 POST 放行, 实测
+    // 202); 取消=本地删 + bgm 网页联动 — 修复安卓污染根因: 这类条目无源站
+    // 链接, 走直连判非、落表番区、被 WebDAV 带上云端混进追番页。nsfwFlag
+    // 只可能来自 API JSON (真实 id), 哈希直连条目不经 fromJson 恒为 false,
+    // 不受影响。置于通用 type==0 删除之前 (否则取消分支不可达)。
+    if (bangumiItem.nsfwFlag) {
+      if (type == 0) {
+        await _deleteCollectLocally(bangumiItem);
+        unawaited(_removeRealBgmIdCollectFromWeb(bangumiItem.id));
+        return;
+      }
+      await addCollectLocalOnly(bangumiItem, type: type, section: 1);
+      await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
+      return;
+    }
+
     if (type == 0) {
       await deleteCollect(bangumiItem);
       return;
@@ -200,6 +218,21 @@ abstract class _CollectController with Store {
     final assoc = BgmWebService.loadMap()[bangumiItem.id.toString()];
     final bgmId = assoc == null ? null : BgmWebService.mapBgmId(assoc);
     if (bgmId == null || !BgmWebService.webviewFetchSupported) {
+      return false;
+    }
+    try {
+      return await BgmWebService.removeSubjectCollectWeb(bgmId);
+    } catch (e) {
+      KazumiLogger().w('Collect: bgm web remove failed id=$bgmId', error: e);
+      return false;
+    }
+  }
+
+  /// [my新增] 真实 bgm id 条目 (nsfw 分流新建, 无映射) 的 bgm 网页收藏
+  /// 移除 — removeCollectFromBgmWeb 经映射寻址, 对这类条目恒 no-op,
+  /// 这里直用条目自身 id (尽力而为, 失败静默)。
+  Future<bool> _removeRealBgmIdCollectFromWeb(int bgmId) async {
+    if (!BgmWebService.webviewFetchSupported) {
       return false;
     }
     try {

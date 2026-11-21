@@ -2,10 +2,16 @@
 // 一个渠道一个块: 同网关多模型写在渠道的 models 列表里, 不同网关才分开渠道。
 // 存储格式: [{"name","apiBase","apiKey","models":[{"model","maxTokens","thinkingDisabled"}]}]
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
+
+// [my修改·安卓测试问题5] 弹窗宽度响应式收窄 (非全屏对话框): 窄屏 (安卓)
+// 取屏宽-32, 宽屏保持原固定值; 与 info_tabview 同款 - 32 惯用法
+double _dialogWidth(BuildContext context, double wide) =>
+    min(wide, MediaQuery.sizeOf(context).width - 32);
 
 /// 弹出渠道管理器。返回 true 表示有修改并已保存。
 Future<bool> showOcrChannelManager(BuildContext context) async {
@@ -71,7 +77,7 @@ class _OcrChannelManagerDialogState extends State<_OcrChannelManagerDialog> {
       scrollable: true,
       title: const Text('OCR 渠道管理'),
       content: SizedBox(
-        width: 460,
+        width: _dialogWidth(context, 460),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -238,7 +244,7 @@ class _OcrChannelEditorDialogState extends State<_OcrChannelEditorDialog> {
       scrollable: true,
       title: Text(widget.initial == null ? '添加渠道' : '编辑渠道'),
       content: SizedBox(
-        width: 420,
+        width: _dialogWidth(context, 420),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -373,7 +379,7 @@ class _OcrModelEditorDialogState extends State<_OcrModelEditorDialog> {
       scrollable: true,
       title: Text(widget.initial == null ? '添加模型' : '编辑模型'),
       content: SizedBox(
-        width: 380,
+        width: _dialogWidth(context, 380),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

@@ -1,10 +1,16 @@
 // [my修改] 自定义规则仓库管理器: 多仓库增删改, JSON 存本地设置
 // 仓库约定: {url}index.json 目录 + {url}<规则名>.json 规则体
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 import 'package:kazumi/request/apis/plugin_catalog_api.dart';
 import 'package:kazumi/services/storage/storage.dart';
+
+// [my修改·安卓测试问题5] 弹窗宽度响应式收窄 (非全屏对话框): 窄屏 (安卓)
+// 取屏宽-32, 宽屏保持原固定值; 与 info_tabview 同款 - 32 惯用法
+double _dialogWidth(BuildContext context, double wide) =>
+    min(wide, MediaQuery.sizeOf(context).width - 32);
 
 /// 弹出仓库管理器。返回 true 表示有修改并已保存。
 Future<bool> showRuleRepoManager(BuildContext context) async {
@@ -60,7 +66,7 @@ class _RuleRepoManagerDialogState extends State<_RuleRepoManagerDialog> {
       scrollable: true,
       title: const Text('自定义规则仓库'),
       content: SizedBox(
-        width: 460,
+        width: _dialogWidth(context, 460),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -176,7 +182,7 @@ class _RuleRepoEditorDialogState extends State<_RuleRepoEditorDialog> {
       scrollable: true,
       title: Text(widget.initial == null ? '添加仓库' : '编辑仓库'),
       content: SizedBox(
-        width: 420,
+        width: _dialogWidth(context, 420),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

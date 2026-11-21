@@ -5,6 +5,7 @@ import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
+import 'package:kazumi/bean/widget/kazumi_menu.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
@@ -106,42 +107,50 @@ class _AdultCollectPageState extends State<AdultCollectPage>
               ?.copyWith(fontWeight: FontWeight.w700),
         ),
         actions: [
+          // [my重构·安卓测试问题2] 工具栏 7 → 3 可见 + 溢出菜单 (安卓窄屏
+          // 拥挤); 功能不减 — 低频入口 (从追番导入/修复误迁移/导出 JSON)
+          // 收进 more_vert 菜单, 全部作品化迁移并入「检查收藏更新」
           IconButton(
             tooltip: '随机选片',
             icon: const Icon(Icons.casino_rounded),
             onPressed: _showRandomPick,
           ),
-          IconButton(
-            tooltip: '从追番导入',
-            icon: const Icon(Icons.move_down_rounded),
-            onPressed: _showImportPicker,
-          ),
-          IconButton(
-            tooltip: '修复误迁移条目',
-            icon: const Icon(Icons.healing_rounded),
-            onPressed: _showSectionRepair,
-          ),
-          IconButton(
-            tooltip: '全部作品化迁移',
-            icon: const Icon(Icons.merge_type_rounded),
-            onPressed: _migrateAllToSeries,
-          ),
           // [my新增·问题4] 手动检查收藏更新 (定时机制不做, 桌面端 app
-          // 关闭即失效 — 遗留项见实现报告)
+          // 关闭即失效 — 遗留项见实现报告); [my重构] 并入原「全部作品化
+          // 迁移」职责 (升级+合并+命名清洗, 弹窗文案已说明)
           IconButton(
             tooltip: '检查收藏更新',
             icon: const Icon(Icons.update_rounded),
             onPressed: _checkCollectUpdates,
           ),
           IconButton(
-            tooltip: '导出收藏 JSON',
-            icon: const Icon(Icons.ios_share_rounded),
-            onPressed: _exportCollectibles,
-          ),
-          IconButton(
             tooltip: 'bgm 关联 (自动匹配元数据)',
             icon: const Icon(Icons.auto_awesome_rounded),
             onPressed: _showBgmAssociate,
+          ),
+          KazumiMenuButton(
+            menuChildren: [
+              KazumiMenuItem(
+                leadingIcon: const Icon(Icons.move_down_rounded),
+                label: '从追番导入',
+                onPressed: _showImportPicker,
+              ),
+              KazumiMenuItem(
+                leadingIcon: const Icon(Icons.healing_rounded),
+                label: '修复误迁移条目',
+                onPressed: _showSectionRepair,
+              ),
+              KazumiMenuItem(
+                leadingIcon: const Icon(Icons.ios_share_rounded),
+                label: '导出收藏 JSON',
+                onPressed: _exportCollectibles,
+              ),
+            ],
+            builder: (context, toggle) => IconButton(
+              tooltip: '更多操作',
+              icon: const Icon(Icons.more_vert_rounded),
+              onPressed: toggle,
+            ),
           ),
         ],
       ),
@@ -412,143 +421,14 @@ class _AdultCollectPageState extends State<AdultCollectPage>
     );
   }
 
-  /// [my新增] 全部作品化迁移: 逐条解析播放列表判定系列, 旧格式单集收藏
-  /// 升级为作品条目 (类型沿用), 并合并同作品重复收藏。耗时与条目数成正比。
-  Future<void> _migrateAllToSeries() async {
-    if (dialogs.isRunning) return;
-    final entries = _collectController.collectibles
-        .where((c) =>
-            c.section == 1 &&
-            CollectSectionRepair.isDirectSourceItem(c.bangumiItem) &&
-            c.bangumiItem.info.trim().isNotEmpty)
-        .toList();
-    if (entries.isEmpty) {
-      KazumiDialog.showToast(message: '没有可迁移的条目');
-      return;
-    }
-    final confirmed = await KazumiDialog.show<bool>(
-      builder: (context) => AlertDialog(
-        title: const Text('全部作品化迁移', style: TextStyle(fontSize: 16)),
-        content: Text(
-          '将逐条解析 ${entries.length} 个收藏的播放列表, 把旧格式单集收藏'
-          '升级为作品条目, 并合并同作品的重复收藏。\n\n'
-          '需要网络, 每条约数秒, 期间请保持应用开启。',
-          style: const TextStyle(fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('开始迁移'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    await dialogs.run((task) async {
-      await task.loading(
-        message: '正在批量作品化收藏…',
-        barrierDismissible: isDesktop(),
-        // [my优化] 批量区间挂起逐条刷新, 结束统一刷一次
-        action: () => _collectController.suppressLoads(() async {
-          final plugins = inject<PluginsController>().pluginList;
-          var upgraded = 0;
-          var merged = 0;
-          var cleaned = 0;
-          var failed = 0;
-          final doneIds = <int>{};
-          for (final entry in entries) {
-            final item = entry.bangumiItem;
-            if (doneIds.contains(item.id)) continue;
-            doneIds.add(item.id);
-            try {
-              final src = item.info.trim();
-              final host = Uri.tryParse(src)?.host ?? '';
-              Plugin? plugin;
-              for (final p in plugins) {
-                if ((Uri.tryParse(p.baseUrl)?.host ?? '') == host) {
-                  plugin = p;
-                  break;
-                }
-              }
-              if (plugin == null) {
-                failed++;
-                continue;
-              }
-              final roads = await plugin.queryChapterRoads(src);
-              final (status, upgradedItem, mergedCount) =
-                  await SeriesDetector.upgradeToSeries(
-                pluginName: plugin.name,
-                item: item,
-                roads: roads,
-                type: entry.type,
-                add: (it, t) => _collectController.addCollectLocalOnly(it,
-                    type: t, section: 1),
-                delete: (it) =>
-                    _collectController.deleteCollectLocalOnly(it),
-                all: _collectController.collectibles,
-              );
-              if (status == SeriesDetector.seriesUpgradeCreated) {
-                upgraded++;
-                merged += mergedCount;
-                doneIds.add(item.id);
-                // [my新增] 升级换 id → 迁移 bgm 关联键 (旧键 = 原条目 +
-                // 被合并兄弟; suppressLoads 区间内列表未刷, 仍含旧条目)
-                final removedIds = <int>{item.id};
-                for (final sibling in SeriesDetector.findSameSeriesSiblings(
-                    upgradedItem, _collectController.collectibles)) {
-                  doneIds.add(sibling.bangumiItem.id);
-                  removedIds.add(sibling.bangumiItem.id);
-                }
-                DirectCollectPlayer.migrateAssociationsAfterUpgrade(
-                    upgradedItem, removedIds);
-                continue;
-              }
-              if (status == SeriesDetector.seriesUpgradeUnchanged) {
-                doneIds.add(item.id);
-                continue;
-              }
-              // NoChange = 非系列/空线路: 只做命名清洗 (剥带量词的
-                // 集数标记; id 不变 → 历史不脱钩)
-                final currentName = item.nameCn.isNotEmpty
-                    ? item.nameCn
-                    : item.name;
-                final cleanName = SeriesDetector.namingName(currentName);
-                if (cleanName != currentName && cleanName.length >= 2) {
-                  // [my重构] 改名副本走共享 _renamedItem (metaTags/
-                  // interest 复位默认, 沿用迁移线原行为)
-                  await _collectController.updateLocalCollect(
-                    _renamedItem(item, cleanName, keepExtras: false),
-                  );
-                  cleaned++;
-                }
-            } catch (error) {
-              failed++;
-              KazumiLogger().w('AdultCollect: migrate entry failed',
-                  error: error);
-            }
-          }
-          if (!mounted) return;
-          KazumiDialog.showToast(
-              message: '作品化完成：升级 $upgraded 条，合并 $merged 条'
-                  '${cleaned > 0 ? "，改名 $cleaned 条" : ""}'
-                  '${failed > 0 ? "，失败 $failed 条" : ""}');
-        }),
-      );
-    }, onError: (error, stackTrace) {
-      KazumiLogger().w('AdultCollect: migrate all failed', error: error);
-      KazumiDialog.showToast(message: '迁移中断，请稍后重试');
-    });
-  }
-
   /// [my新增·问题4] 手动检查收藏更新: 对全部直连收藏 (section==1 且
   /// info 非空) 逐条重取播放列表跑 upgradeToSeries — 源站新增内容后,
   /// 尚未归并的旧单集条目被合并进系列锚点条目 (锚点=列表最老一集链接,
-  /// 新集自动出现)。复用迁移链同款确认弹窗 + dialogs.run + 逐条日志;
-  /// 条目间 1.5s 限速 (同自动匹配, 防源站限流)。
+  /// 新集自动出现)。
+  /// [my重构·安卓测试问题3] 原「全部作品化迁移」按钮职责并入: NoChange
+  /// (非系列/空线路) 条目做命名清洗 (namingName 剥带量词集数标记), 迁移
+  /// 按钮与独立入口已删。dialogs.run + 逐条日志; 条目间 1.5s 限速
+  /// (同自动匹配, 防源站限流)。
   Future<void> _checkCollectUpdates() async {
     if (dialogs.isRunning) return;
     final entries = _collectController.collectibles
@@ -565,8 +445,9 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       builder: (context) => AlertDialog(
         title: const Text('检查收藏更新', style: TextStyle(fontSize: 16)),
         content: Text(
-          '将逐条重取 ${entries.length} 个收藏的播放列表, 把源站新增内容'
-          '合并进对应系列条目。\n\n'
+          '将逐条重取 ${entries.length} 个收藏的播放列表: 源站新增内容合并进'
+          '对应系列条目, 旧格式单集收藏升级为作品条目并合并同作品重复, 非'
+          '系列条目做命名清洗 (剥带量词的集数标记)。\n\n'
           '需要网络, 条目间限速 1.5 秒, 期间请保持应用开启。',
           style: const TextStyle(fontSize: 13),
         ),
@@ -591,6 +472,7 @@ class _AdultCollectPageState extends State<AdultCollectPage>
           final plugins = inject<PluginsController>().pluginList;
           var checked = 0;
           var merged = 0;
+          var cleaned = 0;
           var failed = 0;
           final doneIds = <int>{};
           for (final entry in entries) {
@@ -641,6 +523,24 @@ class _AdultCollectPageState extends State<AdultCollectPage>
                 }
                 DirectCollectPlayer.migrateAssociationsAfterUpgrade(
                     upgradedItem, removedIds);
+              } else if (status == SeriesDetector.seriesUpgradeUnchanged) {
+                // 锚点已是系列条目, 无事可做
+              } else {
+                // [my重构·安卓测试问题3] NoChange = 非系列/空线路: 命名清洗
+                // 步骤从原「全部作品化迁移」按钮平移并入 (剥带量词的集数
+                // 标记; id 不变 → 历史不脱钩)
+                final currentName = item.nameCn.isNotEmpty
+                    ? item.nameCn
+                    : item.name;
+                final cleanName = SeriesDetector.namingName(currentName);
+                if (cleanName != currentName && cleanName.length >= 2) {
+                  // [my重构] 改名副本走共享 _renamedItem (metaTags/
+                  // interest 复位默认, 沿用迁移线原行为)
+                  await _collectController.updateLocalCollect(
+                    _renamedItem(item, cleanName, keepExtras: false),
+                  );
+                  cleaned++;
+                }
               }
               KazumiLogger().i(
                   'AdultCollect: update check id=${item.id} status=$status merged=$mergedCount');
@@ -653,6 +553,7 @@ class _AdultCollectPageState extends State<AdultCollectPage>
           if (!mounted) return;
           KazumiDialog.showToast(
               message: '检查更新完成：检查 $checked 条，新合并 $merged 条'
+                  '${cleaned > 0 ? "，改名 $cleaned 条" : ""}'
                   '${failed > 0 ? "，失败 $failed 条" : ""}');
         }),
       );

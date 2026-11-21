@@ -100,8 +100,13 @@ abstract class _CollectController with Store {
     await _collectCrudRepository.deleteCollectible(bangumiItem.id);
     await GStorage.appendCollectChange(
       bangumiId: bangumiItem.id,
-      action: 2,
-      type: 0,
+      // [my修复] 原记 action 2 (改类型语义) — 合并回放对 action 2 需要
+      // 本地存活条目重建, 刚删除的条目查不到 → 恒 no-op, 删除永不传播
+      // 到 WebDAV, 云端副本每次同步复活 (20261121 实测: 用户误删 2 条 +
+      // 3 条旧 stale 全部被合并复活)。改记 action 3 (删除) 与
+      // _deleteCollectLocally 对齐, 回放 removeWhere 正确传播。
+      action: 3,
+      type: 5,
     );
     loadCollectibles();
   }

@@ -6,6 +6,7 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/kazumi_menu.dart';
+import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
@@ -464,10 +465,34 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       ),
     );
     if (confirmed != true) return;
+    // [my新增] 实时进度弹窗: 每处理完一条刷新 (第 N/总数 + 累计合并/改名/
+    // 失败), 不再等全部跑完才报结果; builder 复用 _LoadingDialog 同款样式
+    final progress = ValueNotifier<String>('正在检查收藏更新…');
     await dialogs.run((task) async {
       await task.loading(
-        message: '正在检查收藏更新…',
         barrierDismissible: isDesktop(),
+        builder: (_) => Center(
+          child: Card(
+            elevation: 8,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const LoadingIndicator(),
+                  const SizedBox(height: 16),
+                  ValueListenableBuilder<String>(
+                    valueListenable: progress,
+                    builder: (_, text, _) => Text(text,
+                        style: const TextStyle(fontSize: 16)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
         action: () => _collectController.suppressLoads(() async {
           final plugins = inject<PluginsController>().pluginList;
           var checked = 0;
@@ -484,6 +509,10 @@ class _AdultCollectPageState extends State<AdultCollectPage>
               await Future<void>.delayed(const Duration(milliseconds: 1500));
             }
             checked++;
+            progress.value =
+                '正在检查 ($checked/${entries.length})：已合并 $merged'
+                '${cleaned > 0 ? "，改名 $cleaned" : ""}'
+                '${failed > 0 ? "，失败 $failed" : ""}';
             try {
               final src = item.info.trim();
               final host = Uri.tryParse(src)?.host ?? '';

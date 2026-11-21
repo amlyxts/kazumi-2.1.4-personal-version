@@ -216,10 +216,9 @@ class _PopularPageState extends State<PopularPage> {
                           menuChildren: [
                             for (final tag in [
                               '',
-                              // [my新增] 里番分类放第二位 (总开关门控显隐,
-                              // 免滚动可见)
-                              if (kSupportsR18Tabs) kAdultCategoryTag,
                               ...defaultAnimeTags,
+                              // [my新增] 里番分类 (总开关门控显隐)
+                              if (kSupportsR18Tabs) kAdultCategoryTag,
                             ])
                               KazumiMenuItem(
                                 label: tag.isEmpty

@@ -18,10 +18,10 @@ import 'package:kazumi/services/storage/storage.dart';
 ///
 /// 平台双实现:
 /// - Windows: WebView2 可见控件 (webview_windows), getCookies 返回整串
-/// - iOS: InAppWebView widget (flutter_inappwebview), PlatformCookieManager
-///   按名判定 chii_auth; cookie store 与 headless 取页共享默认持久存储,
-///   登录态直接被搜索通道复用; UA 取 fetch 服务同款 (会话与 UA 绑定时
-///   两侧一致才有效)
+/// - iOS/Android: InAppWebView widget (flutter_inappwebview),
+///   PlatformCookieManager 按名判定 chii_auth; cookie store 与 headless
+///   取页共享默认持久存储, 登录态直接被搜索通道复用; UA 取 fetch 服务
+///   同款 (会话与 UA 绑定时两侧一致才有效)
 class BgmLoginWebviewPage extends StatefulWidget {
   const BgmLoginWebviewPage({super.key});
 

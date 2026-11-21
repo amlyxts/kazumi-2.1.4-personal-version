@@ -113,10 +113,10 @@ class BgmWebService {
   }
 
   /// [my新增] webview 取页通道支持平台 — bgm 搜索共享登录态走此通道
-  /// (Windows = WebView2; iOS = flutter_inappwebview, 登录页与 headless
-  /// 共享默认 cookie store)。其余平台走 curl + cookie。
+  /// (Windows = WebView2; iOS/Android = flutter_inappwebview, 登录页与
+  /// headless 共享默认 cookie store)。其余平台走 curl + cookie。
   static bool get webviewFetchSupported =>
-      Platform.isWindows || Platform.isIOS;
+      Platform.isWindows || Platform.isIOS || Platform.isAndroid;
 
   /// [核心] 使用前自动检查: cookie 空/失效 → 用存储的账号自动重登。
   /// 账号未配置时抛异常 (调用方引导填写)。返回可用 cookie。

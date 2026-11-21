@@ -214,21 +214,11 @@ class BangumiApi {
         requiresAuth: true,
       );
       final jsonList = jsonData['data'];
-      var total = 0;
-      var nsfwCount = 0;
       for (dynamic jsonItem in jsonList) {
         if (jsonItem is Map<String, dynamic>) {
-          total++;
-          // [my修复] 只收 nsfw:true 的条目 — 服务器对 nsfw 过滤存在
-          // "忽略而非报错"的合规行为 (20261121 实测: 全龄内容照常返回),
-          // 全龄结果一律丢弃, 返回空表触发调用方回退 web 通道
-          if (jsonItem['nsfw'] != true) continue;
-          nsfwCount++;
           bangumiList.add(BangumiItem.fromJson(jsonItem));
         }
       }
-      KazumiLogger().i(
-          'Network: adult list api nsfw matched=$nsfwCount/total=$total');
     } catch (e) {
       KazumiLogger().w(
           'Network: adult list failed (API nsfw filter)', error: e);

@@ -42,6 +42,7 @@ class CollectLibraryView extends StatefulWidget {
     required this.onLayoutChanged,
     this.isAdultSection = false,
     this.onMoveToMain,
+    this.onMoveToAdult,
   });
 
   final List<CollectedBangumi> entries;
@@ -57,6 +58,9 @@ class CollectLibraryView extends StatefulWidget {
 
   /// [my新增] 移回表番区回调 (isAdultSection 时使用)
   final void Function(BangumiItem)? onMoveToMain;
+
+  /// [my新增] 移到里番区回调 (追番页使用, bgm 错标 R18 的手动兜底)
+  final void Function(BangumiItem)? onMoveToAdult;
 
   @override
   State<CollectLibraryView> createState() => _CollectLibraryViewState();
@@ -389,6 +393,7 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
             onChangeType: _changeTypeFor(entries[index]),
             isAdultSection: widget.isAdultSection,
             onMoveToMain: widget.onMoveToMain,
+            onMoveToAdult: widget.onMoveToAdult,
           ),
         );
 
@@ -455,6 +460,7 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
         onChangeType: _changeTypeFor(entries[index]),
         isAdultSection: widget.isAdultSection,
         onMoveToMain: widget.onMoveToMain,
+        onMoveToAdult: widget.onMoveToAdult,
       ),
     );
   }

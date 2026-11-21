@@ -175,6 +175,13 @@ class _CollectPageState extends State<CollectPage> with KazumiDialogOwner {
                 !_syncDialogOpen && !_pendingIds.contains(item.id),
             onOpen: (item) => context.pushNamed('/info/', arguments: item),
             onChangeType: (item, type) => unawaited(_changeType(item, type)),
+            // [my新增] 手动归区兜底: bgm 数据错标非 R18 的条目移回里番区
+            // (setCollectSection 0→1, 保留类型/时间; 里番区不上传 Bangumi,
+            // 移动随收藏快照传播; 误移可在里番区菜单"移回追番"恢复)
+            onMoveToAdult: (item) async {
+              await collectController.setCollectSection(item.id, 1);
+              KazumiDialog.showToast(message: '已移到里番区');
+            },
           ),
         ),
       ),

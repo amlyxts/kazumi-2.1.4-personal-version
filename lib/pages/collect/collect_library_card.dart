@@ -21,12 +21,14 @@ class _CollectPosterCard extends StatelessWidget {
     required this.onChangeType,
     this.isAdultSection = false,
     this.onMoveToMain,
+    this.onMoveToAdult,
     this.naturalHeight = false,
   });
 
   final CollectedBangumi entry;
   final bool isAdultSection;
   final void Function(BangumiItem)? onMoveToMain;
+  final void Function(BangumiItem)? onMoveToAdult;
   final bool showRating;
   final bool showStatus;
   final VoidCallback onOpen;
@@ -146,6 +148,7 @@ class _CollectPosterCard extends StatelessWidget {
         onChanged: onChangeType,
         isAdultSection: isAdultSection,
         onMoveToMain: onMoveToMain,
+        onMoveToAdult: onMoveToAdult,
       );
       final footer = compact
           ? Padding(
@@ -253,6 +256,7 @@ class _CollectListTile extends StatelessWidget {
     required this.onChangeType,
     this.isAdultSection = false,
     this.onMoveToMain,
+    this.onMoveToAdult,
   });
 
   final CollectedBangumi entry;
@@ -261,6 +265,7 @@ class _CollectListTile extends StatelessWidget {
   final ValueChanged<CollectType>? onChangeType;
   final bool isAdultSection;
   final void Function(BangumiItem)? onMoveToMain;
+  final void Function(BangumiItem)? onMoveToAdult;
 
   @override
   Widget build(BuildContext context) {
@@ -360,6 +365,7 @@ class _CollectListTile extends StatelessWidget {
                         showStatusLabel: true,
                         isAdultSection: isAdultSection,
                         onMoveToMain: onMoveToMain,
+                        onMoveToAdult: onMoveToAdult,
                       ),
                     ],
                   ),
@@ -448,6 +454,7 @@ class _CollectEntryMenu extends StatelessWidget {
     this.showStatusLabel = false,
     this.isAdultSection = false,
     this.onMoveToMain,
+    this.onMoveToAdult,
   });
   final CollectedBangumi entry;
   final ValueChanged<CollectType>? onChanged;
@@ -456,6 +463,9 @@ class _CollectEntryMenu extends StatelessWidget {
   /// [my新增] 里番区: 菜单含"移回追番" (section 1→0)
   final bool isAdultSection;
   final void Function(BangumiItem)? onMoveToMain;
+
+  /// [my新增] 追番页: 菜单含"移到里番区" (bgm 错标 R18 的手动归区兜底)
+  final void Function(BangumiItem)? onMoveToAdult;
 
   @override
   Widget build(BuildContext context) {
@@ -484,6 +494,11 @@ class _CollectEntryMenu extends StatelessWidget {
           KazumiMenuItem(
             onPressed: () => onMoveToMain!(entry.bangumiItem),
             label: '移回追番 (表番区)',
+          ),
+        if (!isAdultSection && onMoveToAdult != null)
+          KazumiMenuItem(
+            onPressed: () => onMoveToAdult!(entry.bangumiItem),
+            label: '移到里番区',
           ),
         KazumiMenuItem(
           onPressed:

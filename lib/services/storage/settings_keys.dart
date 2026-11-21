@@ -714,6 +714,14 @@ class SettingsKeys {
     '',
     group: SettingGroup.collect,
   );
+  // [my新增] bgm 同步 nsfw 判定缓存 (认证详情判为非 nsfw 的 bgm id,
+  // JSON 数组) — 收藏流不再脱敏 (20261121) 后逐条探测有 API 成本, 本机
+  // 缓存免重复探测; 派生数据不入云同步 (不注册进 all)
+  static const bgmSyncNsfwChecked = SettingKey<String>(
+    'bgmSyncNsfwChecked',
+    '[]',
+    group: SettingGroup.collect,
+  );
   // [my新增] bgm.tv 网页 cookie (自动登录捕获; 也可从浏览器手动提取)
   static const bgmWebCookie = SettingKey<String>(
     'bgmWebCookie',

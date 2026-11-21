@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_sync_merger.dart';
+import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/modules/bangumi/sync_priority.dart';
@@ -173,14 +176,127 @@ class BangumiSyncService extends ChangeNotifier {
           onProgress: onProgress,
         );
 
-        // [my新增] nsfw 归区: bgm 收藏列表对 nsfw 条目"返回但脱敏"
-        // (subject name/name_cn 全空, 2026-11-19 实测; 旧判决"不在返回"
-        // 已过时)。脱敏 = nsfw 信号: 认证按 ID 直取补全元数据 (未认证
-        // 一律 404), 存量错区条目迁里番区, 新拉条目直接归里番区。
-        final nsfwIds = <int>{
+        // [my新增] nsfw 归区信号 (2026-11-19 版): bgm 收藏列表对 nsfw 条目
+        // "返回但脱敏" (subject name/name_cn 全空), 脱敏 = nsfw 信号。
+        // [my修复·20261121] bgm 合规行为再变更 (实测): 收藏流不再脱敏
+        // (全部条目带真名) 且 subject 无 nsfw 字段 — 旧信号整体失效,
+        // bgm 账号的 R18 收藏全部以真实身份落表番区 (追番页混入里番内容,
+        // 且与里番区原直连条目成对重复)。信号重建两层:
+        // ①映射反查: remote id 命中本地里番区原条目的 bgmAssoc 或本地
+        //   已有同 id 里番条目 → 作品已在里番区收藏, 追番区的真实 id 条
+        //   目属冗余 (自愈删除; plan 前从远端剔除, 防每次同步重新拉回);
+        // ②认证详情判定: 未命中的待定条目逐个取认证详情 (v0 subjects 带
+        //   nsfw 字段, BangumiItem.fromJson 解析为瞬态 nsfwFlag), true →
+        //   归里番区; 判定 false 的 id 记入本机缓存键 (不进同步), 免重复
+        //   探测。详情取不到 (网络/无 token) 保守按非 nsfw 处理且不缓存。
+        final redactedIds = <int>{
           for (final c in remoteCollection)
             if (c.name.isEmpty && c.nameCn.isEmpty) c.bangumiId,
         };
+
+        final assocReverse = <int, int>{};
+        for (final c in GStorage.collectibles.values) {
+          final bgmId = c.bgmAssoc == null
+              ? null
+              : BgmWebService.mapBgmId(c.bgmAssoc!);
+          if (bgmId == null) continue;
+          assocReverse[bgmId] = c.bangumiItem.id;
+        }
+        // map 键兜底 (双源读取语义, 与 assocFor 一致)
+        for (final e in BgmWebService.loadMap().entries) {
+          final bgmId = BgmWebService.mapBgmId(e.value);
+          final keyId = int.tryParse(e.key);
+          if (bgmId == null || keyId == null) continue;
+          if (!GStorage.collectibles.containsKey(keyId)) continue;
+          assocReverse[bgmId] ??= keyId;
+        }
+        final localS1Ids = <int>{
+          for (final c in GStorage.collectibles.values)
+            if (c.section == 1) c.bangumiItem.id,
+        };
+        final skipRemoteIds = <int>{
+          for (final c in remoteCollection)
+            if (localS1Ids.contains(c.bangumiId) ||
+                assocReverse.containsKey(c.bangumiId))
+              c.bangumiId,
+        };
+
+        final localS0Ids = <int>{
+          for (final c in GStorage.collectibles.values)
+            if (c.section == 0) c.bangumiItem.id,
+        };
+        final verifiedIds = <int>{};
+        try {
+          verifiedIds.addAll((jsonDecode(GStorage.getSetting(
+                      SettingsKeys.bgmSyncNsfwChecked)) as List? ??
+                  const [])
+              .whereType<num>()
+              .map((v) => v.toInt()));
+        } catch (e) {
+          KazumiLogger().w('BangumiSync: nsfw checked cache unreadable',
+              error: e);
+        }
+        // 探测集 = 新建候选 (本地无收藏的远端条目) ∪ 存量 s0 与远端交集
+        // (含错区嫌疑与冲突) − 冗余 − 脱敏 − 已缓存
+        final probeIds = <int>{
+          for (final c in remoteCollection)
+            if (!localS0Ids.contains(c.bangumiId) &&
+                !skipRemoteIds.contains(c.bangumiId) &&
+                !redactedIds.contains(c.bangumiId) &&
+                !verifiedIds.contains(c.bangumiId))
+              c.bangumiId,
+          for (final id in localS0Ids)
+            if (remoteCollection.any((c) => c.bangumiId == id) &&
+                !skipRemoteIds.contains(id) &&
+                !redactedIds.contains(id) &&
+                !verifiedIds.contains(id))
+              id,
+        };
+        final nsfwConfirmed = <int>{};
+        if (probeIds.isNotEmpty) {
+          final probeList = probeIds.toList()..sort();
+          var probed = 0;
+          for (final id in probeList) {
+            probed++;
+            onProgress?.call(
+                '正在识别 bgm 收藏中的里番条目 ($probed/${probeList.length})',
+                0,
+                0);
+            final detail = await BangumiApi.getBangumiInfoByIDAuth(id);
+            if (detail == null) {
+              KazumiLogger().w(
+                  'BangumiSync: nsfw probe unavailable id=$id, keep as normal');
+            } else if (detail.nsfwFlag) {
+              nsfwConfirmed.add(id);
+            } else {
+              verifiedIds.add(id);
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          if (verifiedIds.isNotEmpty) {
+            await GStorage.putSetting(SettingsKeys.bgmSyncNsfwChecked,
+                jsonEncode(verifiedIds.toList()..sort()));
+          }
+        }
+        final nsfwIds = <int>{...redactedIds, ...nsfwConfirmed};
+
+        // 自愈 ②: 冗余真实 id 条目删除 — 作品已在里番区 (映射原条目),
+        // 追番区的真实 id 副本成对重复; 删除本地并记变更 (bgm 网站收藏
+        // 不动, 原条目后续类型变更时经反查路由再 POST)
+        for (final c in GStorage.collectibles.values.toList()) {
+          if (c.section == 0 && skipRemoteIds.contains(c.bangumiItem.id)) {
+            await GStorage.collectibles.delete(c.bangumiItem.id);
+            await GStorage.appendCollectChange(
+              bangumiId: c.bangumiItem.id,
+              action: 3,
+              type: 5,
+            );
+            KazumiLogger().i(
+                'BangumiSync: redundant real-id collectible ${c.bangumiItem.id} removed (adult twin exists)');
+          }
+        }
+
+        // 自愈 ①: 已确认 nsfw 的本地 s0 存量迁里番区 (脱敏时代原逻辑)
         if (nsfwIds.isNotEmpty) {
           onProgress?.call('正在处理 bgm nsfw 条目归区', 0, 0);
           final locals = GStorage.collectibles.values.toList();
@@ -202,13 +318,15 @@ class BangumiSyncService extends ChangeNotifier {
           }
         }
 
-        // [my修改] 里番区 (section=1) 永不上传 Bangumi — 从本地侧剔除,
-        // 远端也不会有这些条目, 双向都不受影响
+        // [my修改] 里番区 (section=1) 永不上传 Bangumi — 从本地侧剔除;
+        // [my修复] 已在里番区的作品同时从远端剔除 (冗余防回拉, 见上)
         final mergePlan = CollectSyncMerger.planBangumi(
           localCollectibles: GStorage.collectibles.values
               .where((c) => c.section != 1)
               .toList(),
-          remoteCollections: remoteCollection,
+          remoteCollections: remoteCollection
+              .where((c) => !skipRemoteIds.contains(c.bangumiId))
+              .toList(),
           priority: priority,
         );
         final totalOperations = mergePlan.totalOperations;

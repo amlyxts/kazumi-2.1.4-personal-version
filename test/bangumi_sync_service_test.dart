@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
 import 'package:kazumi/repositories/collect_crud_repository.dart';
 import 'package:kazumi/request/clients/bangumi_client.dart';
@@ -254,6 +256,122 @@ void main() {
     await Future.wait([connecting, disabling, syncing]);
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isFalse);
     expect(adapter.requests, hasLength(1));
+  });
+  test('bgm collection stream rebuilds nsfw signal after masking removed',
+      () async {
+    // [my新增·20261121] bgm 收藏流不再脱敏且 subject 无 nsfw 字段 —
+    // 信号重建: 映射反查剔除冗余 + 认证详情 nsfw 判定 + 本机缓存
+    await GStorage.putSetting(SettingsKeys.bgmSyncNsfwChecked, '[]');
+    BangumiItem mkItem(int id, String name, String info) => BangumiItem(
+          id: id,
+          type: 2,
+          name: name,
+          nameCn: name,
+          summary: '',
+          airDate: '',
+          airWeekday: 1,
+          rank: 0,
+          images: const {},
+          tags: [],
+          alias: [],
+          ratingScore: 0,
+          votes: 0,
+          votesCount: [],
+          info: info,
+        );
+    // s1 哈希原条目, 映射 bgmId 7003 (该作品已在里番区收藏)
+    await GStorage.putCollectible(CollectedBangumi(
+      mkItem(9001, 'src-twin', 'https://example.com/play'),
+      DateTime.now(),
+      2,
+      section: 1,
+      bgmAssoc: {'bgmId': 7003, 'nameCn': ''},
+    ));
+    // s0 存量错区条目 (7001 与远端同类型 — 走存量探测路径)
+    await GStorage.putCollectible(
+        CollectedBangumi(mkItem(7001, 'legacy', ''), DateTime.now(), 2));
+
+    adapter.respond = (request) async {
+      final path = request.uri.path;
+      if (path == '/v0/me') return _user();
+      if (path.startsWith('/v0/users/')) {
+        return _json({
+          'total': 3,
+          'limit': 50,
+          'offset': 0,
+          'data': [
+            {
+              'subject_id': 7001,
+              'type': 2,
+              'updated_at': '2026-01-01T00:00:00+09:00',
+              'subject': {'id': 7001, 'name': 'a', 'name_cn': 'A'},
+            },
+            {
+              'subject_id': 7002,
+              'type': 4,
+              'updated_at': '2026-01-01T00:00:00+09:00',
+              'subject': {'id': 7002, 'name': 'b', 'name_cn': 'B'},
+            },
+            {
+              'subject_id': 7003,
+              'type': 2,
+              'updated_at': '2026-01-01T00:00:00+09:00',
+              'subject': {'id': 7003, 'name': 'c', 'name_cn': 'C'},
+            },
+          ],
+        });
+      }
+      if (path == '/v0/subjects/7001') {
+        return _json({
+          'id': 7001,
+          'name': 'a',
+          'name_cn': 'A',
+          'nsfw': true,
+          'rating': {'rank': 0, 'score': 0, 'total': 0},
+          'images': {},
+        });
+      }
+      if (path == '/v0/subjects/7002') {
+        return _json({
+          'id': 7002,
+          'name': 'b',
+          'name_cn': 'B',
+          'nsfw': false,
+          'rating': {'rank': 0, 'score': 0, 'total': 0},
+          'images': {},
+        });
+      }
+      return _json({}, status: 404);
+    };
+
+    await bangumi.syncCollectibles();
+
+    // 7001: 存量错区 → 认证详情 nsfw:true → 迁里番区
+    final c7001 = GStorage.collectibles.get(7001);
+    expect(c7001, isNotNull);
+    expect(c7001!.section, 1);
+    // 7002: 新建 → 详情 nsfw:false → 表番区
+    final c7002 = GStorage.collectibles.get(7002);
+    expect(c7002, isNotNull);
+    expect(c7002!.section, 0);
+    // 7003: 已有映射原条目 → 冗余剔除, 不新建; 原条目不受影响
+    expect(GStorage.collectibles.get(7003), isNull);
+    expect(GStorage.collectibles.get(9001), isNotNull);
+    // 冗余剔除不探测, 判定缓存写入
+    expect(adapter.requests.any((r) => r.uri.path == '/v0/subjects/7003'),
+        isFalse);
+    expect(
+        GStorage.getSetting(SettingsKeys.bgmSyncNsfwChecked), contains('7002'));
+
+    // 二次同步: s1 剔除 + 缓存生效 → 零详情探测, 数据不再漂移
+    adapter.requests.clear();
+    await bangumi.syncCollectibles();
+    expect(
+        adapter.requests.any((r) => r.uri.path.startsWith('/v0/subjects/')),
+        isFalse);
+    expect(GStorage.collectibles.get(7002)!.section, 0);
+    expect(GStorage.collectibles.get(7003), isNull);
+    expect(GStorage.collectibles.get(9001)!.section, 1);
   });
 }
 

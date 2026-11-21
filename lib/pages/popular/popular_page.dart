@@ -6,7 +6,6 @@ import 'package:kazumi/bean/widget/kazumi_menu.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/pages/popular/popular_controller.dart';
 import 'package:kazumi/bean/card/bangumi_card.dart';
-import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/utils/constants.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:window_manager/window_manager.dart';
@@ -124,15 +123,6 @@ class _PopularPageState extends State<PopularPage> {
     );
   }
 
-  /// [my新增] 里番分类点卡: 认证详情注入 (nsfw 未认证 404, 详情页取数
-  /// 链保留传入条目) 后进详情页; 失败回退列表条目。播放仍需去源搜索按
-  /// 名找 (bgm 条目无源链接, 已确认接受)
-  Future<void> _openAdultItem(BangumiItem item) async {
-    final detail = await BangumiApi.getBangumiInfoByIDAuth(item.id);
-    if (!mounted) return;
-    context.pushNamed('/info/', arguments: detail ?? item);
-  }
-
   Widget contentGrid(List<BangumiItem> bangumiList) {
     int crossCount = 3;
     if (MediaQuery.sizeOf(context).width > LayoutBreakpoint.compact['width']!) {
@@ -141,8 +131,6 @@ class _PopularPageState extends State<PopularPage> {
     if (MediaQuery.sizeOf(context).width > LayoutBreakpoint.medium['width']!) {
       crossCount = 6;
     }
-    // [my新增] 里番分类点卡走认证注入 (覆写卡片默认直进详情页)
-    final bool isAdult = popularController.currentTag == kAdultCategoryTag;
     return SliverPadding(
       padding: const EdgeInsets.all(8),
       sliver: SliverGrid(
@@ -160,12 +148,7 @@ class _PopularPageState extends State<PopularPage> {
         delegate: SliverChildBuilderDelegate(
           (BuildContext context, int index) {
             return bangumiList.isNotEmpty
-                ? BangumiCardV(
-                    bangumiItem: bangumiList[index],
-                    onTap: isAdult
-                        ? () => _openAdultItem(bangumiList[index])
-                        : null,
-                  )
+                ? BangumiCardV(bangumiItem: bangumiList[index])
                 : null;
           },
           childCount: bangumiList.isNotEmpty ? bangumiList.length : 10,
@@ -214,16 +197,9 @@ class _PopularPageState extends State<PopularPage> {
                             maximumSize: WidgetStatePropertyAll(Size(240, 350)),
                           ),
                           menuChildren: [
-                            for (final tag in [
-                              '',
-                              ...defaultAnimeTags,
-                              // [my新增] 里番分类 (总开关门控显隐)
-                              if (kSupportsR18Tabs) kAdultCategoryTag,
-                            ])
+                            for (final tag in ['', ...defaultAnimeTags])
                               KazumiMenuItem(
-                                label: tag.isEmpty
-                                    ? '热门番组'
-                                    : tag,
+                                label: tag.isEmpty ? '热门番组' : tag,
                                 selected: tag == popularController.currentTag,
                                 onPressed: () => _selectTag(tag),
                               ),

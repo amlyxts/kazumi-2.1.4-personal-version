@@ -11,16 +11,11 @@ class BangumiCardV extends StatelessWidget {
     required this.bangumiItem,
     this.canTap = true,
     this.enableHero = true,
-    this.onTap,
   });
 
   final BangumiItem bangumiItem;
   final bool canTap;
   final bool enableHero;
-
-  /// [my新增] 自定义点击覆写 (缺省 null = 原行为直进详情页); 里番分类
-  /// 点卡走认证注入流程时传入
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -35,11 +30,6 @@ class BangumiCardV extends StatelessWidget {
               KazumiDialog.showToast(
                 message: '编辑模式',
               );
-              return;
-            }
-            // [my新增] 自定义点击优先 (认证注入流程), 缺省直进详情页
-            if (onTap != null) {
-              onTap!();
               return;
             }
             context.pushNamed('/info/', arguments: bangumiItem);

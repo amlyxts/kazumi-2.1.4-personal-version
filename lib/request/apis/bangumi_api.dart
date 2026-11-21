@@ -192,40 +192,6 @@ class BangumiApi {
     return bangumiList;
   }
 
-  /// [my新增] 里番分类数据 (nsfw:true 认证分支) — 热门页同款 v0 搜索
-  /// 端点, filter nsfw:true + 认证 (nsfw 元数据需登录); 返回空 = 被拒/
-  /// 无数据, 调用方回退 web 通道 (bgm 网页标签浏览解析)。
-  static Future<List<BangumiItem>> getBangumiAdultList(
-      {int limit = 24, int offset = 0}) async {
-    List<BangumiItem> bangumiList = [];
-    try {
-      final jsonData = await _client.post(
-        ApiEndpoints.formatUrl(
-            ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiRankSearch,
-            [limit, offset]),
-        data: <String, dynamic>{
-          'keyword': '',
-          'sort': 'rank',
-          'filter': {
-            'type': [2],
-            'nsfw': true,
-          },
-        },
-        requiresAuth: true,
-      );
-      final jsonList = jsonData['data'];
-      for (dynamic jsonItem in jsonList) {
-        if (jsonItem is Map<String, dynamic>) {
-          bangumiList.add(BangumiItem.fromJson(jsonItem));
-        }
-      }
-    } catch (e) {
-      KazumiLogger().w(
-          'Network: adult list failed (API nsfw filter)', error: e);
-    }
-    return bangumiList;
-  }
-
   static Future<List<BangumiItem>> getBangumiTrendsList(
       {int type = 2, int limit = 24, int offset = 0}) async {
     List<BangumiItem> bangumiList = [];

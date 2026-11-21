@@ -265,11 +265,6 @@ const Map<int, String> playerLogLevelMap = {
   // 5: "全部",
 };
 
-/// [my新增] 里番分类名 (热门页分类下拉, kSupportsR18Tabs 门控显隐):
-/// 数据源 API nsfw:true 认证分支, 回退 bgm 网页标签浏览 (设计见
-/// bgm里番推荐页设计_本地_20261121 文档)
-const String kAdultCategoryTag = '里番';
-
 final List<String> defaultAnimeTags = const [
   '日常',
   '原创',

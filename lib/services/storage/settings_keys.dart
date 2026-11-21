@@ -929,10 +929,26 @@ class SettingsKeys {
     playerControllerLayerDisappearTime,
     defaultVolume,
     playerMuted,
+    // [my新增] 配置网络类键补注册同步 (T2): 代理白名单补充/直连源站/
+    // FlareSolverr 四键 (服务地址+代理+会话凭据 cookies/UA — 用户点名
+    // 同步, 凭据张力已在任务报告备案)/跳过镜像两键 (base+token, 同上)/
+    // 自定义规则仓库 (存储=设置键, 非独立 box)
+    proxyWhitelistExtra,
+    directSearchSite,
+    flareSolverrUrl,
+    flareSolverrProxy,
+    flareSolverrCookies,
+    flareSolverrUA,
+    skipMirrorBase,
+    skipMirrorToken,
+    customRuleRepos,
   ];
 
   /// [my新增] 设置云同步排除名单: 敏感凭据/一次性流程标记/平台相关项
   /// 不入云 (跨设备指错路径或泄露凭据)。
+  /// [my修改] T2: 界面设置整块移入排除 (用户要求不同步 — 每设备观感
+  /// 独立); flareSolverrCookies/UA 移出排除进同步 (用户点名, 会话凭据
+  /// 同步张力已备案)。
   static const Set<String> settingsSyncExcluded = {
     // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
     // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
@@ -960,8 +976,12 @@ class SettingsKeys {
     'danmakuShieldSyncState',
     'danmakuShieldSyncCorruptState',
     'historySyncSnapshotInitialized',
-    'flareSolverrCookies',
-    'flareSolverrUA',
+    // [my新增] 界面设置块 (interface_settings.dart 读写全部键): 每设备
+    // 观感独立, 不跨设备同步
+    'showRating',
+    'defaultCollectLayout',
+    'adultCollectLayout',
+    'exitBehavior',
   };
 
   /// [my新增] 按名称查键 (设置云同步合并用; 版本差异时云端多出的键安全跳过)

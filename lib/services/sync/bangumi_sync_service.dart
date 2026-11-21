@@ -9,6 +9,7 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/modules/bangumi/sync_priority.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/request/core/network_exception.dart';
+import 'package:kazumi/utils/async_rate_limiter.dart';
 import 'package:kazumi/utils/async_serial_queue.dart';
 
 class BangumiSyncService extends ChangeNotifier {
@@ -255,13 +256,13 @@ class BangumiSyncService extends ChangeNotifier {
         final nsfwConfirmed = <int>{};
         if (probeIds.isNotEmpty) {
           final probeList = probeIds.toList()..sort();
+          // [my优化] 并行探测 (同收藏流分页取数同款模式: 限速 200ms +
+          // 3 并发) — 串行 250ms/条 对 300+ 存量首轮要 10 分钟; 缓存每
+          // 20 条增量落盘, 中断可续不重探
+          final limiter = AsyncRateLimiter(const Duration(milliseconds: 200));
           var probed = 0;
-          for (final id in probeList) {
-            probed++;
-            onProgress?.call(
-                '正在识别 bgm 收藏中的里番条目 ($probed/${probeList.length})',
-                0,
-                0);
+          Future<void> probeOne(int id) async {
+            await limiter.acquire();
             final detail = await BangumiApi.getBangumiInfoByIDAuth(id);
             if (detail == null) {
               KazumiLogger().w(
@@ -271,8 +272,30 @@ class BangumiSyncService extends ChangeNotifier {
             } else {
               verifiedIds.add(id);
             }
-            await Future<void>.delayed(const Duration(milliseconds: 250));
+            probed++;
+            onProgress?.call(
+                '正在识别 bgm 收藏中的里番条目 ($probed/${probeList.length})',
+                0,
+                0);
+            if (probed % 20 == 0 && verifiedIds.isNotEmpty) {
+              await GStorage.putSetting(SettingsKeys.bgmSyncNsfwChecked,
+                  jsonEncode(verifiedIds.toList()..sort()));
+            }
           }
+
+          const probeConcurrency = 3;
+          final workerCount = probeList.length < probeConcurrency
+              ? probeList.length
+              : probeConcurrency;
+          int next = 0;
+          Future<void> worker() async {
+            while (next < probeList.length) {
+              final id = probeList[next++];
+              await probeOne(id);
+            }
+          }
+
+          await Future.wait(List.generate(workerCount, (_) => worker()));
           if (verifiedIds.isNotEmpty) {
             await GStorage.putSetting(SettingsKeys.bgmSyncNsfwChecked,
                 jsonEncode(verifiedIds.toList()..sort()));

@@ -35,6 +35,7 @@ void main() {
 
   setUp(() async {
     bangumi.resetForTesting();
+    BangumiClient.instance.resetSessionPreference();
     await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'saved-token');
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, true);
     await GStorage.putSetting(SettingsKeys.enableBangumiProxy, false);
@@ -257,6 +258,26 @@ void main() {
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isFalse);
     expect(adapter.requests, hasLength(1));
   });
+  test('empty mirror responses fall back to the main api host', () async {
+    // [my新增·20261121] bgmapi.com 对 API 请求返回空 200 (整域降级) —
+    // BangumiClient 空响应自动换 bgm.tv 重试, 回退成功后会话走主域名
+    adapter.respond = (request) async {
+      if (request.uri.host == 'api.bgmapi.com') {
+        return ResponseBody.fromString('', 200);
+      }
+      if (request.uri.path == '/v0/me') return _user();
+      return _json({});
+    };
+    await bangumi.ping();
+    expect(bangumi.initialized, isTrue);
+    expect(adapter.requests.last.uri.host, 'api.bgm.tv');
+    // 后续请求直接走主域名 (会话偏好)
+    adapter.requests.clear();
+    await bangumi.syncCollectibleWhenIdle(123, 1);
+    expect(
+        adapter.requests.any((r) => r.uri.host == 'api.bgmapi.com'), isFalse);
+  });
+
   test('bgm collection stream rebuilds nsfw signal after masking removed',
       () async {
     // [my新增·20261121] bgm 收藏流不再脱敏且 subject 无 nsfw 字段 —

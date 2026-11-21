@@ -306,11 +306,25 @@ class BgmWebService {
   /// 点卡认证注入后补全)。零条目 = 该页无 R18 数据, 调用方 UI 显示空态。
   /// [my升级] 条目块/标题提取与 search 解析器同款正则 (2026-11 实测
   /// bgm.dev 模板: 封面锚点无文字 + <a href class="l">标题</a>)。
+  /// [my诊断] 抓取页转储系统临时目录 (kazumi_browser_page.html, 覆写式)
+  /// + 标题/链接计数日志 — 标签参数未生效/重定向等异常可离线取证。
   static Future<List<BangumiItem>> fetchAdultBrowserPage({int page = 1}) async {
     final tag = Uri.encodeComponent('里番');
     final url = 'https://bgm.tv/anime/browser?tag=$tag' +
         (page > 1 ? '&page=$page' : '');
     final html = await WebviewPageFetchService.instance.fetchHtml(url);
+    try {
+      final dump = File(
+          '${Directory.systemTemp.path}/kazumi_browser_page.html');
+      await dump.writeAsString(html, flush: true);
+      final pageTitle =
+          RegExp(r'<title>([^<]*)</title>').firstMatch(html)?.group(1) ?? '';
+      final subjectLinks =
+          RegExp(r'href="/subject/(\d+)"').allMatches(html).length;
+      KazumiLogger().i(
+          'BgmWeb: adult browser dump=${dump.path} title=$pageTitle '
+          'subjectLinks=$subjectLinks');
+    } catch (_) {}
     final items = <BangumiItem>[];
     final itemSpans =
         RegExp(r'<li id="item_(\d+)"').allMatches(html).toList();

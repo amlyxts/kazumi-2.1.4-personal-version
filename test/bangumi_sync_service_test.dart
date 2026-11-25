@@ -278,6 +278,90 @@ void main() {
         adapter.requests.any((r) => r.uri.host == 'api.bgmapi.com'), isFalse);
   });
 
+  // [my新增·20261126] N5: 镜像由"空 200"恶化为 404/超时 — 回退判据扩展到
+  // 状态码与网络层故障, 任一形态都必须在同一请求内换主域名成功
+  for (final entry in {
+    '404': (RequestOptions request) async => _json({}, status: 404),
+    'connection timeout': (RequestOptions request) async => throw DioException(
+          requestOptions: request,
+          type: DioExceptionType.connectionTimeout,
+        ),
+    'receive timeout': (RequestOptions request) async => throw DioException(
+          requestOptions: request,
+          type: DioExceptionType.receiveTimeout,
+        ),
+    'CF blocking page': (RequestOptions request) async =>
+        ResponseBody.fromString(
+          '<html><body>blocked</body></html>',
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html']
+          },
+        ),
+  }.entries) {
+    test('mirror ${entry.key} falls back to the main api host', () async {
+      adapter.respond = (request) async {
+        if (request.uri.host == 'api.bgmapi.com') {
+          return entry.value(request);
+        }
+        if (request.uri.path == '/v0/me') return _user();
+        return _json({});
+      };
+      await bangumi.ping();
+      expect(bangumi.initialized, isTrue);
+      expect(adapter.requests.last.uri.host, 'api.bgm.tv');
+      // 回退成功后会话固定主域名: 下一条请求不再先撞镜像
+      adapter.requests.clear();
+      await bangumi.ping();
+      expect(adapter.requests.single.uri.host, 'api.bgm.tv');
+    });
+  }
+
+  for (final status in [401, 429]) {
+    test('mirror HTTP $status does not fall back to the main api host',
+        () async {
+      // 账号级语义 (token 失效/限流): 两个域名表现一致, 重试无意义
+      adapter.respond = (_) async => _json({}, status: status);
+      await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
+      expect(adapter.requests, hasLength(1));
+      expect(adapter.requests.single.uri.host, 'api.bgmapi.com');
+    });
+  }
+
+  test('failed main-host fallback keeps the mirror preference for next time',
+      () async {
+    adapter.respond = (request) async {
+      if (request.uri.host == 'api.bgmapi.com') return _json({}, status: 404);
+      throw DioException(
+        requestOptions: request,
+        type: DioExceptionType.connectionTimeout,
+      );
+    };
+    await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
+    expect(
+        adapter.requests.map((r) => r.uri.host), ['api.bgmapi.com', 'api.bgm.tv']);
+
+    // 两个域名都失败属网络故障, 不能把偏好钉在主域名 — 下次仍先试镜像
+    adapter.requests.clear();
+    adapter.respond = (request) async {
+      if (request.uri.host == 'api.bgmapi.com') return _user();
+      return _json({});
+    };
+    await bangumi.ping();
+    expect(adapter.requests.single.uri.host, 'api.bgmapi.com');
+  });
+
+  test('mirror fallback also covers collection writes', () async {
+    adapter.respond = (request) async {
+      if (request.uri.host == 'api.bgmapi.com') return _json({}, status: 404);
+      if (request.uri.path == '/v0/me') return _user();
+      return _json({});
+    };
+    expect(await bangumi.syncCollectibleWhenIdle(123, 1), isTrue);
+    expect(adapter.requests.last.method, 'POST');
+    expect(adapter.requests.last.uri.host, 'api.bgm.tv');
+  });
+
   test('bgm collection stream rebuilds nsfw signal after masking removed',
       () async {
     // [my新增·20261121] bgm 收藏流不再脱敏且 subject 无 nsfw 字段 —

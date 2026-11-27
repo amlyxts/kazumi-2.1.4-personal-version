@@ -17,6 +17,26 @@
 - 新增功能前先搜项目内已有实现（reuse-guard）
 - 秘钥不进对话记录、不进仓库文档——用文件位置指代
 
+## 测试实例（PC，与正式版完全隔离）
+
+| 项 | 正式版（用户在用的） | 测试实例 |
+|---|---|---|
+| exe | `Kazumi-2.1.4/build/windows/x64/runner/Release/kazumi.exe` | `kazumi-test-build/windows/x64/runner/Release/kazumi-test.exe` |
+| 数据目录 | `%APPDATA%\com.example\kazumi` | `%APPDATA%\com.example\kazumi-test` |
+| WebView2 | `%LOCALAPPDATA%\flutter_webview_windows\kazumi\EBWebView` | 同上，`kazumi-test\EBWebView` |
+| 单实例锁 / 窗口 | `kazumi.win.mutex` / `Kazumi` | `kazumi-test.win.mutex` / `Kazumi[test]` |
+
+- **PC 出包默认双出**：上层目录 `build.bat` 在 Windows 目标下构建完正式版后，
+  自动调 `build_test.bat` 再出测试版（加参数 `notest` 可跳过；apk 目标不涉及）。
+- 构建/对齐/启动脚本（上层目录，**纯 ASCII**，中文说明只写进 md）：
+  `build_test.bat` / `seed_test_instance.bat [/reset]` / `run_test.bat`。
+- **体检、规则验证、任何会写数据的自动化默认在测试实例上跑**，正式版可以一直
+  开着；两实例可同时运行、互不影响。
+- 测试实例的快照来自正式版：`seed_test_instance.bat` 会关掉其 WebDAV/Bangumi
+  同步、清 token、换设备 ID —— **不要在测试实例里打开云同步**（会写到真实账号）。
+- 硬性：不杀任一实例的进程；正式版 Hive 只读；测试实例的设置只由 seed 脚本改。
+- 详见 `maintenance/01-运维手册.md` §九。
+
 ## 工作落盘规范（防上下文丢失，每个任务结束/压缩风险前执行）
 
 > 目的：对话上下文可能被压缩或丢失，全部工作记录必须**持久落盘**，

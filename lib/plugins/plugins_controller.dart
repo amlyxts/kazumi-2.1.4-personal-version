@@ -153,11 +153,19 @@ abstract class _PluginsController with Store {
   /// 同名插件本地为准 (本地是用户当前正在用的状态)。
   ({String json, int imported}) mergePluginsJson(
       String localJson, String remoteJson) {
-    final local = (jsonDecode(localJson) as List? ?? const [])
+    // [my修复] 云端清单不存在时 syncPlugins 容错传入空串 (注释即"云端还没有
+    // 清单"), 但 jsonDecode('') 直接抛 FormatException → 插件同步在"云端尚无
+    // plugins.json"的场景 (首次同步/发布中断后) 必然报错 (20261128 iOS 实测
+    // 复现)。空串按空清单处理。
+    final local = (localJson.trim().isEmpty
+            ? const []
+            : (jsonDecode(localJson) as List? ?? const []))
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
-    final remote = (jsonDecode(remoteJson) as List? ?? const [])
+    final remote = (remoteJson.trim().isEmpty
+            ? const []
+            : (jsonDecode(remoteJson) as List? ?? const []))
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();

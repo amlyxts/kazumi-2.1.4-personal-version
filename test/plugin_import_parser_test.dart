@@ -221,4 +221,45 @@ void main() {
       expect(controller.pluginList.map((item) => item.name), ['installed']);
     });
   });
+
+  group('PluginsController.mergePluginsJson', () {
+  test('tolerates empty remote list (cloud has no plugins.json yet)', () {
+    final controller = PluginsController(
+      pluginJsonWriter: (_) async {},
+    );
+    final local = jsonEncode([
+      {'name': 'one'},
+      {'name': 'two'},
+    ]);
+    final merged = controller.mergePluginsJson(local, '');
+    expect(merged.imported, 0);
+    expect(merged.json, local);
+  });
+
+  test('tolerates whitespace-only remote list', () {
+    final controller = PluginsController(
+      pluginJsonWriter: (_) async {},
+    );
+    final local = jsonEncode([{'name': 'one'}]);
+    final merged = controller.mergePluginsJson(local, '   ');
+    expect(merged.imported, 0);
+  });
+
+  test('still imports cloud-only plugins when remote is valid', () {
+    final controller = PluginsController(
+      pluginJsonWriter: (_) async {},
+    );
+    final local = jsonEncode([{'name': 'one'}]);
+    final remote = jsonEncode([
+      {'name': 'one'},
+      {'name': 'cloud-only'},
+    ]);
+    final merged = controller.mergePluginsJson(local, remote);
+    expect(merged.imported, 1);
+    final list = (jsonDecode(merged.json) as List)
+        .map((item) => (item as Map<String, dynamic>)['name'])
+        .toList();
+    expect(list, ['one', 'cloud-only']);
+  });
+});
 }

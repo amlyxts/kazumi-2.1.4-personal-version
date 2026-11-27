@@ -957,12 +957,25 @@ class SettingsKeys {
   /// [my修改] T2: 界面设置整块移入排除 (用户要求不同步 — 每设备观感
   /// 独立); flareSolverrCookies/UA 移出排除进同步 (用户点名, 会话凭据
   /// 同步张力已备案)。
+  /// [my修复] 20261128 实锤回摆: 代理与 FlareSolverr 类键是"本机回环路由"
+  /// 属性 (PC=127.0.0.1:7897 / localhost:8191), 跨设备同步 = 手机收到一个
+  /// 不存在的代理端点 → 白名单域名全断、全源播放失败 (用户实测, 关代理即
+  /// 恢复)。全部移入排除; T2 的"用户点名同步"决定就此推翻。
   static const Set<String> settingsSyncExcluded = {
     // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
     // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
     'showAdultTabs',
     'bangumiAccessToken',
     'proxyConfigured',
+    // [my修复] 代理开关/地址/测速键 + FlareSolverr 地址与代理/会话凭据:
+    // 见上方 20261128 注释
+    'proxyEnable',
+    'proxyUrl',
+    'proxyTestUrl',
+    'flareSolverrUrl',
+    'flareSolverrProxy',
+    'flareSolverrCookies',
+    'flareSolverrUA',
     'shortcutDialogShown',
     'onboardingCompleted',
     'defaultStartupPage',

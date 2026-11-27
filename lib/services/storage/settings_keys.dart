@@ -920,6 +920,12 @@ class SettingsKeys {
     webDavSettingsSyncUpdatedAt,
     directSearchPageCache,
     adultRandomPickHistory,
+    // [my修复] 里番 bgm 关联映射补注册同步 (20261128): 映射是 bgm 收藏流
+    // 去重的唯一依据 (assocReverse 反查), 未注册 = 从不跨设备同步 → 新设备
+    // 首跑 bgm 同步时反查落空, 给 PC 已映射去重过的 R18 收藏再建一份
+    // real-id 副本 (iOS 实测里番区成对重复的直接根因)。随设置同步漫游,
+    // 排除名单不含此键。
+    adultBgmMap,
     showAdultTabs,
     downloadDanmaku,
     downloadDirectory,

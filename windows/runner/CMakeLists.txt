@@ -5,6 +5,17 @@ project(runner LANGUAGES CXX)
 # top-level CMakeLists.txt, not the value here, or `flutter run` will no longer
 # work.
 #
+# [my新增] 测试实例变体: 版本信息资源决定数据目录 (%APPDATA%\公司\产品),
+# 因此变体必须换用 Runner_test.rc (ProductName=kazumi-test), 并通过
+# 编译期宏切换窗口标题与单实例互斥体 (见 main.cpp)。
+if(KAZUMI_TEST_INSTANCE)
+  set(KAZUMI_RUNNER_RC "Runner_test.rc")
+  set(KAZUMI_INSTANCE_DEFINE "KAZUMI_TEST_INSTANCE")
+else()
+  set(KAZUMI_RUNNER_RC "Runner.rc")
+  set(KAZUMI_INSTANCE_DEFINE "KAZUMI_MAIN_INSTANCE")
+endif()
+
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
@@ -15,9 +26,17 @@ add_executable(${BINARY_NAME} WIN32
   "shortcut_utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
-  "Runner.rc"
+  "${KAZUMI_RUNNER_RC}"
   "runner.exe.manifest"
 )
+
+# [my新增] 实例变体宏 (正式版 KAZUMI_MAIN_INSTANCE / 测试版 KAZUMI_TEST_INSTANCE)
+target_compile_definitions(${BINARY_NAME} PRIVATE "${KAZUMI_INSTANCE_DEFINE}")
+
+# [my新增] 源码为 UTF-8 (含中文 my新增 注释标记): 必须显式 /utf-8,
+# 否则 MSVC 按本地代码页(936)读取, 触发 C4819; 本项目 /W4 /WX 会把它
+# 升级成编译错误 (实测 main.cpp 因此构建失败)。
+target_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.

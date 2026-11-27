@@ -218,6 +218,13 @@ final bool kSupportsSuperResolution = !Platform.isIOS;
 // 非空才能让 canRecord 为 true、进度得以持久化。
 const String localVideoPluginName = 'local';
 
+/// [my新增] 测试实例标签 — 仅 build_test.bat 传
+/// `--dart-define=KAZUMI_INSTANCE_LABEL=[test]` 时非空，用于把窗口标题与
+/// 托盘提示和正式版区分开（同机双开时一眼分辨）。正式构建不传 → 空串，
+/// 行为与上游一致。
+const String kInstanceLabel =
+    String.fromEnvironment('KAZUMI_INSTANCE_LABEL');
+
 /// [my修改] 本地视频支持的视频扩展名与外挂字幕扩展名
 const List<String> localVideoExtensions = [
   'mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'ts', 'm2ts', 'webm', 'm4v', 'rmvb'

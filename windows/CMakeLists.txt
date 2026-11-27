@@ -4,7 +4,19 @@ project(kazumi LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "kazumi")
+#
+# [my新增] 测试实例变体: 设置环境变量 KAZUMI_TEST_INSTANCE=1 时构建
+# kazumi-test.exe —— 独立应用身份 (Runner_test.rc) 让它有独立的
+# %APPDATA% 数据目录、独立的 WebView2 缓存 (按 exe 名) 与独立的
+# 单实例互斥体, 可与正式版同时运行且互不影响。不设该变量时行为与上游
+# 完全一致 (CI 同理)。
+if(DEFINED ENV{KAZUMI_TEST_INSTANCE})
+  set(BINARY_NAME "kazumi-test")
+  set(KAZUMI_TEST_INSTANCE ON)
+else()
+  set(BINARY_NAME "kazumi")
+  set(KAZUMI_TEST_INSTANCE OFF)
+endif()
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

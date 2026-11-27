@@ -25,10 +25,23 @@ HANDLE mutex = NULL;
 // Window class name must match the one in win32_window.cpp
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
+// [my新增] 测试实例变体: 窗口标题与单实例互斥体一并独立, 测试版
+// (kazumi-test.exe) 才能与正式版同时运行 —— 否则第二次启动只会把
+// 正式版窗口拉到前台后自行退出。
+#ifdef KAZUMI_TEST_INSTANCE
+constexpr const wchar_t kAppWindowTitle[] = L"kazumi-test";
+constexpr const wchar_t kAppMutexName[] = L"kazumi-test.win.mutex";
+constexpr const wchar_t kQaMutexName[] = L"kazumi-test.win.mutex.qa";
+#else
+constexpr const wchar_t kAppWindowTitle[] = L"kazumi";
+constexpr const wchar_t kAppMutexName[] = L"kazumi.win.mutex";
+constexpr const wchar_t kQaMutexName[] = L"kazumi.win.mutex.qa";
+#endif
+
 bool ActivateExistingWindow()
 {
   // Find the existing window by class name
-  HWND hwnd = ::FindWindow(kWindowClassName, L"kazumi");
+  HWND hwnd = ::FindWindow(kWindowClassName, kAppWindowTitle);
   if (hwnd != NULL)
   {
     // Check if window is hidden (e.g., minimized to tray)
@@ -93,7 +106,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   // Make sure the application is a single instance.
   // This is important for the application to work correctly with the local storage.
-  if (!isSingleInstance(qa_mode ? L"kazumi.win.mutex.qa" : L"kazumi.win.mutex"))
+  if (!isSingleInstance(qa_mode ? kQaMutexName : kAppMutexName))
   {
     // Try to activate the existing window instead of showing an error
     ActivateExistingWindow();
@@ -121,7 +134,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"kazumi", origin, size))
+  if (!window.Create(kAppWindowTitle, origin, size))
   {
     if (mutex) {
       CloseHandle(mutex);

@@ -263,7 +263,8 @@ class _AppWidgetState extends State<AppWidget>
     }
 
     if (!Platform.isLinux) {
-      await trayManager.setToolTip('Kazumi');
+      // [my新增] 测试实例构建带 kInstanceLabel(=[test]) → 托盘可区分
+      await trayManager.setToolTip('Kazumi$kInstanceLabel');
     }
 
     Menu trayMenu = Menu(items: [

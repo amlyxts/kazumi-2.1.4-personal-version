@@ -77,7 +77,8 @@ Future<(Map<String, dynamic>, int)> _runQa(
   if (runningPid != null) {
     return (
       _fail('kazumi-running',
-          '检测到 Kazumi 正在运行 (PID $runningPid)。--qa-play 需独占存储, 请先手动关闭 Kazumi 再测'),
+          '检测到同一可执行文件的另一实例正在运行 (PID $runningPid)。'
+          '--qa-play 需独占存储, 请先关闭它再测'),
       qaExitFailed,
     );
   }
@@ -295,19 +296,28 @@ Future<void> _injectTesterCookies(String? path, Plugin plugin) async {
   }
 }
 
-/// 检测是否有其他 kazumi.exe 进程在跑 (排除自身); tasklist 不可用时返回 null 放行
+/// 检测是否有**同一可执行文件**的其它实例在跑 (排除自身); 预检不可用时返回 null
+/// [my修复·20261127] 原先按固定镜像名 kazumi.exe 判断, 测试实例
+/// (kazumi-test.exe) 会被正在运行的正式版误判为"应用在跑"而拒绝工作。
+/// 改为按自身 exe 文件名匹配: 正式版只看 kazumi.exe, 测试版只看
+/// kazumi-test.exe —— 两者数据目录 / WebView2 缓存 / 单实例互斥体本就
+/// 独立 (windows/CMakeLists.txt 的 KAZUMI_TEST_INSTANCE 变体), 可同时运行。
 Future<String?> _detectRunningKazumi() async {
+  if (!Platform.isWindows) return null;
+  final exeName =
+      Platform.resolvedExecutable.split(Platform.pathSeparator).last;
+  if (exeName.isEmpty) return null;
   try {
     final r = await Process.run('tasklist', [
       '/FO',
       'CSV',
       '/NH',
       '/FI',
-      'IMAGENAME eq kazumi.exe',
+      'IMAGENAME eq $exeName',
     ]);
     for (final line in (r.stdout as String).split('\n')) {
       // CSV 行: "kazumi.exe","1234","Console","1","161,496 K"
-      if (!line.contains('kazumi.exe')) continue;
+      if (!line.toLowerCase().contains(exeName.toLowerCase())) continue;
       final cols = line.split('","');
       if (cols.length < 2) continue;
       final p = int.tryParse(cols[1].replaceAll('"', '').trim());

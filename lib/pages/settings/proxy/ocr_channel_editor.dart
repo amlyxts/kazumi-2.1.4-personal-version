@@ -1,12 +1,13 @@
 // OCR 渠道管理器: 验证码自动识别的渠道列表增删改/排序/持久化
 // 一个渠道一个块: 同网关多模型写在渠道的 models 列表里, 不同网关才分开渠道。
-// 存储格式: [{"name","apiBase","apiKey","models":[{"model","maxTokens","thinkingDisabled"}]}]
-import 'dart:convert';
+// 同步存储格式 (F20 起 apiKey 不入同步键):
+// [{"id":"ch_xxxxxxxx","name","apiBase","models":[{"model","maxTokens","thinkingDisabled"}]}]
+// [my修复 F20 20261128] API Key 按 channelId 存本地 secrets 键 (永不上云);
+// 渠道 id 首次创建时生成, 改名/改 apiBase 不影响关联。
 import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
-import 'package:kazumi/services/storage/storage.dart';
 
 // [my修改·安卓测试问题5] 弹窗宽度响应式收窄 (非全屏对话框): 窄屏 (安卓)
 // 取屏宽-32, 宽屏保持原固定值; 与 info_tabview 同款 - 32 惯用法
@@ -40,8 +41,9 @@ class _OcrChannelManagerDialogState extends State<_OcrChannelManagerDialog> {
   }
 
   void _saveAndPop() {
-    final json = jsonEncode([for (final c in _channels) c.toJson()]);
-    GStorage.putSetting(SettingsKeys.captchaOcrChannels, json);
+    // [my修复 F20] 统一走 saveChannels: 同步键剥离 key、secrets 按 channelId
+    // 落本地、被删渠道的孤儿 secret 一并清理
+    CaptchaOcrService.saveChannels(_channels);
     Navigator.of(context).pop(true);
   }
 
@@ -230,6 +232,11 @@ class _OcrChannelEditorDialogState extends State<_OcrChannelEditorDialog> {
       return;
     }
     Navigator.of(context).pop(OcrChannelConfig(
+      // [my修复 F20] 新渠道生成稳定 channelId（编辑保留原 id——改名/改
+      // apiBase 不影响本地 secrets 关联）
+      id: widget.initial?.id.isNotEmpty == true
+          ? widget.initial!.id
+          : CaptchaOcrService.newChannelId(),
       name: name,
       apiBase: apiBase,
       apiKey: _apiKey.text.trim(),

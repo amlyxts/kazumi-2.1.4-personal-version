@@ -597,6 +597,14 @@ class SettingsKeys {
     '',
     group: SettingGroup.misc,
   );
+  // [my修复 F20 20261128] OCR 渠道 API Key 本地存储（用户决定 2：普通配置
+  // 同步、API Key 本地）。按 channelId 索引 {"ch_xxx":"sk-..."}，有意不注册
+  // 进 all → 永不上云。
+  static const captchaOcrChannelSecrets = SettingKey<String>(
+    'captchaOcrChannelSecrets',
+    '',
+    group: SettingGroup.misc,
+  );
   static const customRuleRepos = SettingKey<String>(
     'customRuleRepos',
     '',

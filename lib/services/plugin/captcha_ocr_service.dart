@@ -1,13 +1,19 @@
 // 验证码自动识别服务 (方案A: WebView 内自动填码的 OCR 后端)
 // 渠道列表用户可自定义 (网络设置 → 验证码自动识别 → OCR 渠道管理)。
 // 一个渠道一个块: 同网关多模型写在渠道的 models 列表里 (按顺序轮询),
-// 不同网关才分开渠道。存储 JSON 示例:
-// [{"name","apiBase","apiKey","models":[{"model","maxTokens","thinkingDisabled"}]}]
+// 不同网关才分开渠道。同步存储 JSON 示例 (F20 起 apiKey 不入同步键):
+// [{"id":"ch_xxxxxxxx","name","apiBase","models":[{"model","maxTokens","thinkingDisabled"}]}]
+// API Key 存本地键 captchaOcrChannelSecrets (按 channelId 索引, 永不上云)。
 // 旧版扁平格式 (渠道级 model 字段) 兼容解析并按 apiBase+apiKey 自动归并。
 // 未配置时使用内置种子模板 (key 为空, 静默跳过)。
 // 测试器同款经验: 思考型模型必须关思考+大 max_tokens; 统一浏览器 UA 过 CF。
 // 密钥只存本地设置, 不进版本控制。
+// [my修复 F20 20261128] 渠道配置与 API Key 分离 (用户决定 2): 同步键只带
+// 普通配置 + 稳定 channelId; Key 走本地 secrets 键。旧格式 (含 key) 首次
+// 读取时幂等迁移 (补 id、key 搬本地、原字段清空); 新旧混用不丢渠道配置、
+// 不泄露 key——旧构建读新格式 OCR 静默失败记日志 (渠道无 key 自然跳过)。
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -54,12 +60,16 @@ class OcrModelConfig {
 
 /// 单个 OCR 渠道 (一个网关一块, 内含多模型)
 class OcrChannelConfig {
+  /// [my修复 F20] 稳定渠道 id ('ch_' + 8 位 hex)：改名称/apiBase 不影响
+  /// 本地 secrets 关联；首次创建/迁移时生成，此后不可变。
+  String id;
   String name;
   String apiBase;
   String apiKey;
   List<OcrModelConfig> models;
 
   OcrChannelConfig({
+    required this.id,
     required this.name,
     required this.apiBase,
     this.apiKey = '',
@@ -81,17 +91,20 @@ class OcrChannelConfig {
       ));
     }
     return OcrChannelConfig(
+      id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       apiBase: json['apiBase']?.toString() ?? '',
+      // [my修复 F20] 旧格式内联 key 兼容读取（loadChannels 迁移时搬走）
       apiKey: json['apiKey']?.toString() ?? '',
       models: models,
     );
   }
 
+  /// 同步序列化（F20 起不含 apiKey——普通配置上云，Key 留本地 secrets 键）。
   Map<String, dynamic> toJson() => {
+        'id': id,
         'name': name,
         'apiBase': apiBase,
-        'apiKey': apiKey,
         'models': [for (final m in models) m.toJson()],
       };
 
@@ -130,6 +143,7 @@ class CaptchaOcrService {
   /// 内置种子模板: 用户未自定义时的渠道列表 (key 为空, 填上即用)
   static List<OcrChannelConfig> defaultChannels() => [
         OcrChannelConfig(
+          id: 'ch_5f2e91aa',
           name: 'bigmodel',
           apiBase: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
           models: [
@@ -141,6 +155,7 @@ class CaptchaOcrService {
           ],
         ),
         OcrChannelConfig(
+          id: 'ch_9d3c07b1',
           name: 'doulor',
           apiBase: 'https://api.doulor.cn/v1/chat/completions',
           models: [OcrModelConfig(
@@ -150,19 +165,112 @@ class CaptchaOcrService {
         ),
       ];
 
+  // ===== [my修复 F20 20261128] 渠道配置与 API Key 分离 =====
+
+  static String newChannelId() {
+    final random = Random.secure();
+    return 'ch_${List.generate(4, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+  }
+
+  /// 本地 secrets（按 channelId 索引，不经 WebDAV 永不上云）。
+  static Map<String, String> loadSecrets() {
+    final raw = GStorage.getSetting(SettingsKeys.captchaOcrChannelSecrets);
+    final out = <String, String>{};
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (v != null) out[k.toString()] = v.toString();
+          });
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  static void _writeSecrets(Map<String, String> secrets) {
+    GStorage.putSetting(
+        SettingsKeys.captchaOcrChannelSecrets, jsonEncode(secrets));
+  }
+
+  static void setSecret(String channelId, String key) {
+    final secrets = loadSecrets();
+    if (key.isEmpty) {
+      secrets.remove(channelId);
+    } else {
+      secrets[channelId] = key;
+    }
+    _writeSecrets(secrets);
+  }
+
+  static void removeSecret(String channelId) {
+    final secrets = loadSecrets();
+    if (secrets.remove(channelId) != null) {
+      _writeSecrets(secrets);
+    }
+  }
+
+  /// 持久化渠道列表（同步键只写普通配置，Key 按 channelId 落本地 secrets）。
+  static void saveChannels(List<OcrChannelConfig> channels,
+      {List<OcrChannelConfig>? previousChannels}) {
+    GStorage.putSetting(SettingsKeys.captchaOcrChannels,
+        jsonEncode([for (final c in channels) c.toJson()]));
+    // 清掉被删除渠道的孤儿 secret
+    final keptIds = channels.map((c) => c.id).toSet();
+    if (previousChannels != null) {
+      for (final old in previousChannels) {
+        if (old.id.isNotEmpty && !keptIds.contains(old.id)) {
+          removeSecret(old.id);
+        }
+      }
+    }
+    // 当前渠道 Key 写入/更新（空 key = 删除该条 secret）
+    for (final c in channels) {
+      if (c.id.isEmpty) continue;
+      setSecret(c.id, c.apiKey);
+    }
+  }
+
+  /// 迁移是否已执行（会话内标记；写回幂等，标记只为省重复 IO）。
+  static bool _migrated = false;
+
   /// 读取渠道列表: 设置里的 JSON 优先, 未配置/解析失败回落种子模板。
   /// 兼容旧扁平格式, 并把同 apiBase+apiKey 的条目自动归并为一个渠道。
+  /// [my修复 F20] 读取时按 channelId 从本地 secrets 拼回 key；旧格式
+  /// （内联 key / 缺 id）首次读取时幂等迁移（补 id、key 搬本地、同步键
+  /// 原字段清空）；重复执行 = no-op。
   static List<OcrChannelConfig> loadChannels() {
     final raw = GStorage.getSetting(SettingsKeys.captchaOcrChannels);
     if (raw.isNotEmpty) {
       try {
         final list = jsonDecode(raw);
         if (list is List) {
+          final secrets = loadSecrets();
           final parsed = [
             for (final item in list)
               if (item is Map)
                 OcrChannelConfig.fromJson(Map<String, dynamic>.from(item)),
           ];
+          var migratedInlineKey = false;
+          for (final channel in parsed) {
+            if (channel.id.isEmpty) {
+              channel.id = newChannelId();
+              migratedInlineKey = true;
+            }
+            // 旧格式内联 key → 搬入本地 secrets、原字段清空（幂等:
+            // 新格式无内联 key 时 no-op）
+            if (channel.apiKey.isNotEmpty) {
+              secrets[channel.id] = channel.apiKey;
+              channel.apiKey = '';
+              migratedInlineKey = true;
+            }
+            // 按 channelId 拼回 key（新格式主路径）
+            final secret = secrets[channel.id];
+            if (secret != null) {
+              channel.apiKey = secret;
+            }
+          }
           final merged = <OcrChannelConfig>[];
           for (final channel in parsed) {
             if (!channel.valid) continue;
@@ -176,7 +284,20 @@ class CaptchaOcrService {
           }
           final valid =
               merged.where((c) => c.models.isNotEmpty).toList();
-          if (valid.isNotEmpty) return valid;
+          if (valid.isNotEmpty) {
+            if (migratedInlineKey && !_migrated) {
+              // 迁移写回：同步键清 key（saveChannels 会把空 key 的
+              // secret 清掉——但此时 key 刚拼回，直接写同步键即可）
+              GStorage.putSetting(
+                  SettingsKeys.captchaOcrChannels,
+                  jsonEncode([for (final c in valid) c.toJson()]));
+              _writeSecrets(secrets);
+              _migrated = true;
+              KazumiLogger().i(
+                  'CaptchaOcr: 渠道配置迁移完成 (key 移入本地 secrets, 同步键已剥离)');
+            }
+            return valid;
+          }
         }
       } catch (e) {
         KazumiLogger().w('CaptchaOcr: 渠道配置解析失败, 使用默认模板: $e');

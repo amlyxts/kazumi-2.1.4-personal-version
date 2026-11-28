@@ -55,8 +55,9 @@ class DanmakuShieldRepository implements IDanmakuShieldRepository {
       try {
         return DanmakuShieldSyncState.decode(saved);
       } on FormatException catch (e) {
-        await GStorage.putSetting(
-            SettingsKeys.danmakuShieldSyncCorruptState, saved);
+        // [my修复 F13 20261128] 死键 danmakuShieldSyncCorruptState 删除
+        // （原唯一写入只是留存损坏串，无任何消费/清理路径，占设置框）；
+        // 损坏元数据自愈语义不变：回退本地规则重建 + 日志留痕。
         KazumiLogger().w(
           'Danmaku: restoring shield sync metadata from local rules',
           error: e,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -9,6 +10,7 @@ import 'package:kazumi/repositories/danmaku_shield_repository.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/danmaku_shield_sync_service.dart';
 import 'package:kazumi/services/sync/webdav.dart';
+import 'package:kazumi/services/sync/webdav_remote_file_commit.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:webdav_client/webdav_client.dart' as webdav;
@@ -32,7 +34,6 @@ void main() {
     await GStorage.resetSettings([
       SettingsKeys.danmakuShieldSyncDeviceId,
       SettingsKeys.danmakuShieldSyncState,
-      SettingsKeys.danmakuShieldSyncCorruptState,
     ]);
     await GStorage.shieldList.clear();
     webDav.initialized = false;
@@ -97,6 +98,10 @@ void main() {
       service = DanmakuShieldSyncService(repository, webDav);
       client = _MemoryWebDavClient();
       webDav.client = client;
+      // [my修复 F1] 发布安全序列低层操作用内存语义替身（覆盖锁/恢复点/
+      // 代际比对全序列，无需真实 WebDAV）
+      webDav.publishOpsOverride =
+          _MemoryPublishOps(client);
       webDav.initialized = true;
       webDav.webDavLocalTempDirectory =
           Directory('${directory.path}/webdavTemp');
@@ -228,8 +233,6 @@ void main() {
       await repository.setRule('/广告+/', deleted: false);
       await repository.setRule('旧规则', deleted: true);
       expect(repository.getRules(), ['/广告+/']);
-      expect(GStorage.getSetting(SettingsKeys.danmakuShieldSyncCorruptState),
-          corrupt);
 
       final restarted = DanmakuShieldRepository();
       addTearDown(restarted.dispose);
@@ -292,6 +295,65 @@ class _MemoryWebDavClient implements webdav.Client {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// [my修复 F1] 内存 WebDAV 发布操作语义（坚果云实测行为同构）：
+/// PUT 新建 201/覆盖 204；COPY/MOVE 目标已存在 409（原子 test-and-set）；
+/// DELETE 204；GET 200/404。
+class _MemoryPublishOps implements WebDavPublishOps {
+  _MemoryPublishOps(this.client);
+  final _MemoryWebDavClient client;
+
+  @override
+  Future<int> putFromFile(String localFilePath, String remotePath) async {
+    final existed = client.files.containsKey(remotePath);
+    await client.writeFromFile(localFilePath, remotePath);
+    return existed ? 204 : 201;
+  }
+
+  @override
+  Future<WebDavGetResult> getBytes(String remotePath) async {
+    final contents = client.files[remotePath];
+    if (contents == null) return const WebDavGetResult(404, null);
+    return WebDavGetResult(200, utf8.encode(contents));
+  }
+
+  @override
+  Future<int> copyNoOverwrite(
+      String sourcePath, String destinationPath) async {
+    if (client.files.containsKey(destinationPath)) return 409;
+    final source = client.files[sourcePath];
+    if (source == null) return 404;
+    client.files[destinationPath] = source;
+    return 201;
+  }
+
+  @override
+  Future<int> moveNoOverwrite(
+      String sourcePath, String destinationPath) async {
+    if (client.files.containsKey(destinationPath)) return 409;
+    final source = client.files[sourcePath];
+    if (source == null) return 404;
+    client.files.remove(sourcePath);
+    client.files[destinationPath] = source;
+    return 201;
+  }
+
+  @override
+  Future<int> delete(String remotePath) async {
+    client.files.remove(remotePath);
+    return 204;
+  }
+
+  @override
+  Future<List<String>> listNames(String parentPath) async {
+    final prefix = parentPath.endsWith('/') ? parentPath : '$parentPath/';
+    return [
+      for (final key in client.files.keys)
+        if (key.startsWith(prefix) && !key.substring(prefix.length).contains('/'))
+          key.substring(prefix.length),
+    ];
+  }
 }
 
 class _TestPaths extends PathProviderPlatform {

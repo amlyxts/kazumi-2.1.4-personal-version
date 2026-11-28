@@ -248,22 +248,6 @@ class GStorage {
     }
   }
 
-  static Future<void> restoreCollectibles(String backupFilePath) async {
-    final backupFile = File(backupFilePath);
-    final backupContent = await backupFile.readAsBytes();
-    final tempBox =
-        await Hive.openBox('tempCollectiblesBox', bytes: backupContent);
-    final tempBoxItems = tempBox.toMap().entries;
-    KazumiLogger().i(
-        'WebDav: restoring collectibles. tempCollectiblesBox length ${tempBoxItems.length}');
-
-    await collectibles.clear();
-    for (var tempBoxItem in tempBoxItems) {
-      await collectibles.put(tempBoxItem.key, tempBoxItem.value);
-    }
-    await tempBox.close();
-  }
-
   static Future<List<CollectedBangumi>> getCollectiblesFromFile(
       String backupFilePath) async {
     final backupFile = File(backupFilePath);

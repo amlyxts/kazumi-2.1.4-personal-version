@@ -366,11 +366,6 @@ class SettingsKeys {
     '',
     group: SettingGroup.sync,
   );
-  static const danmakuShieldSyncCorruptState = SettingKey<String>(
-    'danmakuShieldSyncCorruptState',
-    '',
-    group: SettingGroup.sync,
-  );
   static const webDavURL = SettingKey<String>(
     _SettingBoxKey.webDavURL,
     '',
@@ -536,6 +531,9 @@ class SettingsKeys {
   );
   // [my修改] 源直连浏览的手动认领 (卡片 href → bgm 条目 id/评分), 自动匹配
   // 漏网时用户手动绑定; JSON map 落设置框, 绑定关系只存本地。
+  // [my修复 F13 20261128] 遗留死键标注（审查 P2-4）: 认领功能已下线
+  // (direct_search_page 注释见代码备份), 本键仅 collect_export_service
+  // 导出兼容读取; 有意不注册同步; 勿复用/勿删——旧导出文件兼容性依赖。
   static const directSearchClaims = SettingKey<String>(
     'directSearchClaims',
     '',
@@ -904,7 +902,6 @@ class SettingsKeys {
     webDavEnableDanmakuShield,
     danmakuShieldSyncDeviceId,
     danmakuShieldSyncState,
-    danmakuShieldSyncCorruptState,
     webDavURL,
     webDavUsername,
     webDavPassword,
@@ -1042,7 +1039,6 @@ class SettingsKeys {
     'danmakuAlignmentDeviceId',
     'danmakuShieldSyncDeviceId',
     'danmakuShieldSyncState',
-    'danmakuShieldSyncCorruptState',
     'historySyncSnapshotInitialized',
     // [my修复 F2 20261128] 历史身份 V2 与序列号：每设备本地（见键定义处注释）
     'historyDeviceIdV2',

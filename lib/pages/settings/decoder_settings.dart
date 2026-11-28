@@ -32,7 +32,8 @@ class _DecoderSettingsState extends State<DecoderSettings> {
                 });
               }
             },
-            tiles: hardwareDecodersList.entries
+            // [my修复 F14 20261128] 按平台裁剪展示（存储值不受影响）
+            tiles: hardwareDecodersListForPlatform().entries
                 .map((e) => SettingsTile<String>.radioTile(
                       title: Text(e.key),
                       description: Text(e.value),

@@ -124,6 +124,53 @@ const Map<String, String> hardwareDecodersList = {
   'rkmpp': 'Rockchip MPP (仅部分Rockchip芯片)',
 };
 
+/// [my修复 F14 20261128] 平台专属硬件解码器归属（审查 P2-6：iOS 可选
+/// d3d11va 等无关条目）。通用条目（auto 系列/全平台）不在表内。
+const Map<String, Set<String>> _decoderPlatformSpecific = {
+  'd3d11va': {'windows'},
+  'd3d11va-copy': {'windows'},
+  'dxva2': {'windows'},
+  'dxva2-copy': {'windows'},
+  'videotoolbox': {'macos', 'ios'},
+  'videotoolbox-copy': {'macos', 'ios'},
+  'vaapi': {'linux'},
+  'vaapi-copy': {'linux'},
+  'vdpau': {'linux'},
+  'vdpau-copy': {'linux'},
+  'drm': {'linux'},
+  'drm-copy': {'linux'},
+  'nvdec': {'windows', 'linux'},
+  'nvdec-copy': {'windows', 'linux'},
+  'cuda': {'windows', 'linux'},
+  'cuda-copy': {'windows', 'linux'},
+  'mediacodec': {'android'},
+  'mediacodec-copy': {'android'},
+  'rkmpp': {'android', 'linux'},
+};
+
+/// 按当前平台裁剪的可选硬件解码器（展示用）。存储键不受影响——已保存的
+/// 跨平台值依旧合法（mpv 侧不受支持即回退软解），仅列表展示按平台收敛。
+Map<String, String> hardwareDecodersListForPlatform() {
+  final isWindows = Platform.isWindows;
+  final isMacos = Platform.isMacOS;
+  final isIos = Platform.isIOS;
+  final isAndroid = Platform.isAndroid;
+  final isLinux = Platform.isLinux;
+  return {
+    for (final e in hardwareDecodersList.entries)
+      if (switch (_decoderPlatformSpecific[e.key]) {
+        null => true, // 通用条目 (auto 系列/vulkan/crystalhd)
+        final platforms =>
+          (platforms.contains('windows') && isWindows) ||
+              (platforms.contains('macos') && isMacos) ||
+              (platforms.contains('ios') && isIos) ||
+              (platforms.contains('android') && isAndroid) ||
+              (platforms.contains('linux') && isLinux),
+      })
+        e.key: e.value,
+  };
+}
+
 /// Android 可选视频渲染器
 const Map<String, String> androidVideoRenderersList = {
   'auto': '自动选择',

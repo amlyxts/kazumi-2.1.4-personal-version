@@ -281,10 +281,14 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
     if (isOp) {
       await GStorage.putSetting<int>(
           SettingsKeys.autoSkipOpManualSeconds, newValue);
+      // [my修复 F3/F10] 跳过偏好=关键写入，写入点立即 flush
+      await GStorage.flushSettings();
       setState(() => autoSkipOpManualSeconds = newValue);
     } else {
       await GStorage.putSetting<int>(
           SettingsKeys.autoSkipEdManualSeconds, newValue);
+      // [my修复 F3/F10] 跳过偏好=关键写入，写入点立即 flush
+      await GStorage.flushSettings();
       setState(() => autoSkipEdManualSeconds = newValue);
     }
   }

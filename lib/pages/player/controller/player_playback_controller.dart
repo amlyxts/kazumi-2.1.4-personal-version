@@ -201,6 +201,9 @@ abstract class _PlayerPlaybackController with Store {
   void setAutoSkipOpEd(bool value) {
     autoSkipOpEd = value;
     GStorage.putSetting(SettingsKeys.autoSkipOpEd, value);
+    // [my修复 F3/F10 20261128] 跳过偏好=关键写入（F10 注册同步后丢失会
+    // 困扰），写入点立即 flush
+    GStorage.flushSettings();
   }
 
 

@@ -963,6 +963,15 @@ class SettingsKeys {
     playerControllerLayerDisappearTime,
     defaultVolume,
     playerMuted,
+    // [my修复 F10 20261128] 跳过偏好 3 键 + 画质偏好 2 键补注册同步
+    // （用户决定 3：跳过偏好漫游；跳过数据本身 skipBlacklist/skipTimeIdMap
+    // 仍每设备本地；iOS 门控照旧在消费端生效）。跳过 3 键按 F3 分级为
+    // 关键写入（写入点 flush）。
+    autoSkipOpEd,
+    autoSkipOpManualSeconds,
+    autoSkipEdManualSeconds,
+    playerDebandEnable,
+    playerMotionCompensationEnable,
     // [my新增] 配置网络类键补注册同步 (T2): 代理白名单补充/直连源站/
     // FlareSolverr 四键 (服务地址+代理+会话凭据 cookies/UA — 用户点名
     // 同步, 凭据张力已在任务报告备案)/跳过镜像两键 (base+token, 同上)/
@@ -1009,7 +1018,11 @@ class SettingsKeys {
     'downloadDirectoryBookmark',
     'webDavURL',
     'webDavUsername',
-    'webDavPassword',
+    // [my修复 F10 20261128] 原条目写 'webDavPassword'——注册键的存储名是
+    // legacy 名 'webDavPasswd'（_SettingBoxKey），排除从未生效 → WebDAV
+    // 密码一直随设置同步上云（审计测试实测捕获）。改用真实注册名；
+    // 云端 settings.json 里已泄漏的历史值由 F12 两端换包后清理。
+    'webDavPasswd',
     'webDavEnable',
     'webDavEnableHistory',
     'webDavEnableCollect',
@@ -1032,6 +1045,9 @@ class SettingsKeys {
     'defaultCollectLayout',
     'adultCollectLayout',
     'exitBehavior',
+    // [my修复 F11 20261128] displayMode（桌面窗口模式）移入排除：
+    // 每设备窗口形态本机属性（F2-2 实证项），跨设备同步指错形态。
+    'displayMode',
   };
 
   /// [my新增] 按名称查键 (设置云同步合并用; 版本差异时云端多出的键安全跳过)

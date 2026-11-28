@@ -19,7 +19,6 @@ import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/video_source/video_source_service.dart';
 import 'package:kazumi/services/flaresolverr/flaresolverr_service.dart';
 import 'package:kazumi/services/video_source/webview_video_source_service.dart';
-import 'package:kazumi/utils/http_headers.dart';
 import 'package:path_provider/path_provider.dart';
 
 const int qaExitOk = 0;
@@ -35,6 +34,13 @@ class _QaOptions {
   int roadIndex = 1;
   int episodeIndex = 1;
   int resolveTimeoutSeconds = 30;
+
+  /// [my修复 F9 20261128] offset 语义补齐（P1-3）：嗅探从第 N 秒起播
+  /// （与应用内"历史进度续播"同参；默认 0 = 从头嗅探，与旧行为一致）。
+  /// 下载链路无 offset 是设计取舍（整包下载从 0 开始，不消费历史进度），
+  /// 超时口径差异（应用内 15s 交互 / 下载 30s / QA 30s 默认）为有意分级，
+  /// 见 maintenance 运维手册。
+  int offsetSeconds = 0;
 }
 
 /// main() 入口调用: 检测 --qa-play 并接管进程 (调用方直接 return, 不再 runApp)
@@ -49,7 +55,7 @@ Future<void> runQaDriver(List<String> args) async {
       'stage': 'usage',
       'error': '用法: kazumi.exe --qa-play <规则名> <番名关键词> '
           '[--qa-output <json路径>] [--qa-search-index n] [--qa-road n] '
-          '[--qa-episode n] [--qa-timeout 秒]',
+          '[--qa-episode n] [--qa-timeout 秒] [--qa-offset 秒]', 
     };
     exitCode = qaExitUsage;
   } else {
@@ -182,7 +188,9 @@ Future<(Map<String, dynamic>, int)> _runQa(
   final episodeUrl = plugin.buildFullUrl(road.data[options.episodeIndex - 1]);
 
   // 直链嗅探 (与应用播放同一条 WebView 解析链路)
-  final service = WebViewVideoSourceService();
+  // [my修复 F7 20261128] 会话稳定 UA 与应用播放/下载共用
+  final service = WebViewVideoSourceService()
+    ..sessionUserAgent = plugin.sessionUserAgent;
   // [诊断] WebView 内部事件透传到 stdout (--qa-webview-log 常开, 便于定位解析卡点)
   final logSub = service.onLog.listen((log) {
     stdout.writeln('  [WebView] $log');
@@ -206,6 +214,8 @@ Future<(Map<String, dynamic>, int)> _runQa(
         await service.resolve(
           episodeUrl,
           useLegacyParser: plugin.useLegacyParser,
+          // [my修复 F9] offset 与应用内播放同语义（--qa-offset 秒）
+          offset: options.offsetSeconds,
           timeout: Duration(seconds: options.resolveTimeoutSeconds),
         );
   } on VideoSourceTimeoutException {
@@ -239,7 +249,8 @@ Future<(Map<String, dynamic>, int)> _runQa(
     'videoUrl': source.url,
     'offset': source.offset,
     'format': source.format.name,
-    'userAgent': plugin.userAgent.isEmpty ? getRandomUA() : plugin.userAgent,
+    // [my修复 F7] 报告会话稳定 UA（ffprobe/人工复核与实际请求一致）
+    'userAgent': plugin.sessionUserAgent,
     'referer': plugin.referer,
   };
   return (okResult, qaExitOk);
@@ -345,6 +356,7 @@ _QaOptions? _parseArgs(List<String> args) {
         arg == '--qa-road' ||
         arg == '--qa-episode' ||
         arg == '--qa-timeout' ||
+        arg == '--qa-offset' ||
         arg == '--qa-cookies') {
       if (i + 1 >= args.length) return null;
       final value = args[i + 1];
@@ -358,6 +370,10 @@ _QaOptions? _parseArgs(List<String> args) {
         options.roadIndex = int.tryParse(value) ?? 0;
       } else if (arg == '--qa-episode') {
         options.episodeIndex = int.tryParse(value) ?? 0;
+      } else if (arg == '--qa-offset') {
+        // [my修复 F9] offset 语义补齐（负值无效回 0）
+        final v = int.tryParse(value) ?? 0;
+        options.offsetSeconds = v > 0 ? v : 0;
       } else {
         options.resolveTimeoutSeconds = int.tryParse(value) ?? 0;
       }

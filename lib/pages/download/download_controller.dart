@@ -647,7 +647,8 @@ abstract class _DownloadController with Store {
 
       await _startBackgroundServiceIfNeeded();
 
-      final httpHeaders = plugin.buildHttpHeaders();
+      // [my修复 F7 20261128] 下载分段请求与播放同口径：稳定 UA+Referer+Cookie
+      final httpHeaders = await plugin.buildMediaHttpHeaders(m3u8Url);
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
@@ -867,7 +868,9 @@ abstract class _DownloadController with Store {
 
       await _startBackgroundServiceIfNeeded();
 
-      final httpHeaders = plugin.buildHttpHeaders();
+      // [my修复 F7 20261128] 下载分段请求与播放同口径：稳定 UA+Referer+Cookie
+      final httpHeaders =
+          await plugin.buildMediaHttpHeaders(episode.networkM3u8Url);
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
@@ -987,7 +990,9 @@ abstract class _DownloadController with Store {
 
       await _startBackgroundServiceIfNeeded();
 
-      final httpHeaders = plugin.buildHttpHeaders();
+      // [my修复 F7 20261128] 下载分段请求与播放同口径：稳定 UA+Referer+Cookie
+      final httpHeaders =
+          await plugin.buildMediaHttpHeaders(episode.networkM3u8Url);
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 

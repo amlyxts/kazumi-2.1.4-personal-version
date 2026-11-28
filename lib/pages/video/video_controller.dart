@@ -26,7 +26,6 @@ import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/constants.dart';
 import 'package:kazumi/utils/local_video_utils.dart';
 import 'package:kazumi/utils/episode_url.dart';
-import 'package:kazumi/utils/http_headers.dart';
 import 'package:kazumi/utils/media.dart';
 import 'package:kazumi/utils/async_session.dart';
 import 'package:kazumi/services/platform/display_mode_service.dart';
@@ -696,7 +695,9 @@ abstract class _VideoPageController with Store implements Disposable {
     required AsyncSession session,
     required PlayerController playerController,
   }) async {
-    _videoSourceService ??= WebViewVideoSourceService();
+    _videoSourceService ??= WebViewVideoSourceService()
+      // [my修复 F7 20261128] 会话稳定 UA：嗅探 WebView 与 mpv/下载共用
+      ..sessionUserAgent = currentPlugin.sessionUserAgent;
 
     await _logSubscription?.cancel();
     _logSubscription = _videoSourceService!.onLog.listen((log) {
@@ -743,6 +744,13 @@ abstract class _VideoPageController with Store implements Disposable {
       final bool forceAdBlocker =
           GStorage.getSetting(SettingsKeys.forceAdBlocker);
 
+      // [my修复 F7 20261128] mpv 请求头 = 稳定 UA + Referer + Cookie（按域
+      // 附加），与嗅探 WebView/下载同一口径（原 UA+Referer-only 且 UA 与
+      // 嗅探 WebView 各自随机 → Cookie/UA 门控 CDN 返回壳页）。
+      final mediaHeaders = await currentPlugin.buildMediaHttpHeaders(
+        source.url,
+      );
+
       final params = PlaybackInitParams(
         videoUrl: source.url,
         offset: source.offset,
@@ -754,13 +762,7 @@ abstract class _VideoPageController with Store implements Disposable {
         danmakuEpisodeNumber: resolvedEpisode.danmakuEpisodeNumber,
         pageUrl: resolvedEpisode.pageUrl,
         sortNumber: resolvedEpisode.sortNumber,
-        httpHeaders: {
-          'user-agent': currentPlugin.userAgent.isEmpty
-              ? getRandomUA()
-              : currentPlugin.userAgent,
-          if (currentPlugin.referer.isNotEmpty)
-            'referer': currentPlugin.referer,
-        },
+        httpHeaders: mediaHeaders,
         adBlockerEnabled: forceAdBlocker || currentPlugin.adBlocker,
         episodeTitle: resolvedEpisode.displayTitle,
         referer: currentPlugin.referer,

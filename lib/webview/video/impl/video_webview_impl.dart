@@ -24,7 +24,8 @@ class VideoWebviewImpl
       PlatformHeadlessInAppWebViewCreationParams(
         initialSize: const Size(360, 640),
         initialSettings: InAppWebViewSettings(
-          userAgent: getRandomUA(),
+          // [my修复 F7] 会话稳定 UA（与 mpv/下载共用，解析服务注入）
+          userAgent: sessionUserAgent ?? getRandomUA(),
           mediaPlaybackRequiresUserGesture: true,
           upgradeKnownHostsToHTTPS: false,
           mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,

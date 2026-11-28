@@ -68,6 +68,25 @@ class PluginCookieManager {
     return jar.loadForRequest(uri);
   }
 
+  /// [my修复 F7 20261128] 按域安全组装 Cookie 请求头（媒体请求头统一口径）：
+  /// 仅附加 host 相等或父域后缀匹配的 Cookie；跨域永不附加；匹配不到 =
+  /// 返回空串（调用方不加 cookie 头）。bgm.tv 域 Cookie 永不出现在视频
+  /// CDN 请求上（安全边界）。
+  Future<String> cookieHeaderForUrl(String pluginName, String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return '';
+    final cookies = await loadForRequest(pluginName, uri);
+    final matched = cookies.where((cookie) {
+      final domain = cookie.domain ?? '';
+      if (domain.isEmpty) return false;
+      final host = uri.host;
+      final normalized = domain.startsWith('.') ? domain.substring(1) : domain;
+      if (normalized.isEmpty) return false;
+      return host == normalized || host.endsWith('.$normalized');
+    }).toList();
+    return matched.map((c) => '${c.name}=${c.value}').join('; ');
+  }
+
   /// 验证时 WebView 使用的 User-Agent；未验证过的规则返回 null
   String? userAgentFor(String pluginName) => _userAgents[pluginName];
 }

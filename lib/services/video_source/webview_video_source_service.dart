@@ -12,6 +12,10 @@ class WebViewVideoSourceService implements IVideoSourceService {
   VideoWebviewController? _webview;
   StreamSubscription? _logSubscription;
 
+  /// [my修复 F7 20261128] 会话稳定 UA：调用方（播放/下载/QA）在 resolve
+  /// 前注入插件会话 UA，创建嗅探 WebView 时透传——与 mpv/下载共用同一值。
+  String? sessionUserAgent;
+
   // 单个服务实例持有一个 WebView，因此解析任务按实例串行执行。
   // 下载并行通过多个服务实例实现。
   Future<void>? _resolveTail = Future<void>.value();
@@ -62,6 +66,8 @@ class WebViewVideoSourceService implements IVideoSourceService {
 
     if (_webview == null) {
       _webview = VideoWebviewControllerFactory.getController();
+      // [my修复 F7] 会话稳定 UA 透传（WebView 创建前注入）
+      _webview!.sessionUserAgent = sessionUserAgent;
       await _webview!.init();
 
       _logSubscription = _webview!.onLog.listen((log) {

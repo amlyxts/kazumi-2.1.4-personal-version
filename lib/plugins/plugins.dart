@@ -384,11 +384,29 @@ class Plugin {
     return normalizeEpisodeUrl(baseUrl, urlItem);
   }
 
+  /// [my修复 F7 20261128] 会话稳定 UA：规则 UA 优先，否则每 App 会话随机
+  /// 一次（字段随 Plugin 实例存活 = 会话生命周期）。嗅探 WebView 创建参数
+  /// 与 mpv/下载共用同一值——修复 UA 分裂（WebView 随机 UA ≠ mpv UA）导致
+  /// Cookie/UA 门控 CDN 返回壳页 → mpv "无法识别格式"。
+  String? _sessionRandomUa;
+  String get sessionUserAgent =>
+      userAgent.isEmpty ? (_sessionRandomUa ??= getRandomUA()) : userAgent;
+
   /// Headers used when resolving or downloading the final media resource.
-  Map<String, String> buildHttpHeaders() {
-    return {
-      'user-agent': userAgent.isEmpty ? getRandomUA() : userAgent,
+  /// [my修复 F7 20261128] 媒体请求头统一口径 = 稳定 UA + Referer + Cookie
+  /// （Cookie 经 PluginCookieManager 按域过滤附加：host 相等或父域后缀
+  /// 匹配才带，跨域永不附加；无匹配 = 不加 cookie 头）。播放/下载/QA
+  /// 三处共用，替代原 UA+Referer-only。
+  Future<Map<String, String>> buildMediaHttpHeaders(String url) async {
+    final headers = <String, String>{
+      'user-agent': sessionUserAgent,
       if (referer.isNotEmpty) 'referer': referer,
     };
+    final cookie =
+        await PluginCookieManager.instance.cookieHeaderForUrl(name, url);
+    if (cookie.isNotEmpty) {
+      headers['cookie'] = cookie;
+    }
+    return headers;
   }
 }

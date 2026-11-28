@@ -27,6 +27,11 @@ abstract class VideoWebviewController<T> {
   bool isIframeLoaded = false;
   bool isVideoSourceLoaded = false;
 
+  /// [my修复 F7 20261128] 会话稳定 UA（解析服务在创建 WebView 前注入）：
+  /// 嗅探 WebView 与 mpv/下载共用同一 UA，修复 UA 分裂（null = 未注入，
+  /// impl 回退旧随机行为）。Windows WebView2 通道暂不支持设置 UA（备案）。
+  String? sessionUserAgent;
+
   /// WebView initialization method.
   Future<void> init();
 

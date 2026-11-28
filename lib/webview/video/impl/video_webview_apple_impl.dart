@@ -34,7 +34,8 @@ class VideoWebviewAppleImpl
           ),
         ]),
         initialSettings: InAppWebViewSettings(
-          userAgent: getRandomUA(),
+          // [my修复 F7] 会话稳定 UA（与 mpv/下载共用，解析服务注入）
+          userAgent: sessionUserAgent ?? getRandomUA(),
           mediaPlaybackRequiresUserGesture: true,
           useOnLoadResource: false,
           cacheEnabled: false,

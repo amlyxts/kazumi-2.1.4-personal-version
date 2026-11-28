@@ -8,9 +8,8 @@
 // 通道: 系统 curl 快速通道 (cookies/UA/白名单代理复用), 挑战页回落由
 // 调用方提示手动刷新。只读 — 不登录不发评不点赞。
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:kazumi/request/core/network_config.dart';
+import 'package:kazumi/utils/curl_runner.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
 
@@ -41,12 +40,6 @@ class SiteCommentService {
     return m?.group(1);
   }
 
-  String? get _curlExe {
-    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final exe = '$root\\System32\\curl.exe';
-    return File(exe).existsSync() ? exe : null;
-  }
-
   /// 拉取并解析评论列表。失败/无评论返回空表 (调用方展示空态)。
   Future<List<SiteCommentItem>> loadComments(String pageUrl) async {
     final videoId = videoIdFromUrl(pageUrl);
@@ -54,26 +47,20 @@ class SiteCommentService {
     final cookies =
         GStorage.getSetting(SettingsKeys.flareSolverrCookies);
     if (cookies.isEmpty) return const [];
-    final exe = _curlExe;
-    if (exe == null) return const [];
     try {
       final url = 'https://hanime1.me/loadComment'
           '?id=$videoId&type=video&content=comment-tabcontent-loaded';
-      final proxy =
-          NetworkConfig.fromSettings().proxyForUri(Uri.parse(url));
       final ua = GStorage.getSetting(SettingsKeys.flareSolverrUA);
-      final r = await Process.run(exe, [
-        '-s',
-        '--max-time',
-        '25',
-        if (proxy != null) ...['-x', 'http://${proxy.host}:${proxy.port}'],
-        '-A',
-        ua.isNotEmpty ? ua : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        '-H',
-        'Cookie: $cookies',
-        url,
-      ], stdoutEncoding: utf8, stderrEncoding: utf8);
-      final body = r.stdout.toString();
+      // [my修复 F17+F18 20261128] curl 可执行解析走 PATH 化共享判定
+      // (POSIX 恢复可用), 执行收口统一 runCurl (代理/UA 缺省/超时不变)
+      final r = await runCurl(CurlHttpRequest(
+        url: url,
+        cookie: cookies,
+        userAgent: ua.isNotEmpty ? ua : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        maxTimeSeconds: 25,
+        proxyArgs: curlProxyArgsFor(Uri.parse(url)),
+      ));
+      final body = r.bodyText;
       if (r.exitCode != 0 || body.isEmpty) {
         KazumiLogger().w(
             'SiteComment: load null | exit=${r.exitCode} len=${body.length}');

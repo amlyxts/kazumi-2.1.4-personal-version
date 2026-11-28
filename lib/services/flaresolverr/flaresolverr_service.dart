@@ -8,9 +8,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:kazumi/utils/diagnostic_dump.dart';
-import 'package:kazumi/request/core/network_config.dart';
+import 'package:kazumi/utils/curl_runner.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/utils/diagnostic_dump.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/video_source/video_source_service.dart';
 
@@ -332,33 +332,6 @@ class FlareSolverrService {
   /// 带 30s 结果缓存: 播放链路里取集与直链解析抓同一 watch 页, 第二次免网络。
   static final Map<String, (DateTime, CurlFetchResult)> _curlCache = {};
 
-  /// [my优化] curl 抓取的复用工作目录 (固定名覆盖写, 免每请求建删目录)
-  static Directory? _curlWorkDir;
-
-  /// [my优化] 共享的 curl 参数构造 (service/页面两处的 代理/UA/Cookie
-  /// 拼装原本三处手写, 改代理逻辑容易漏)
-  static List<String> buildCurlArgs({
-    required String url,
-    required String cookies,
-    String userAgent = '',
-    List<String> extra = const [],
-  }) {
-    final ua = userAgent.isNotEmpty
-        ? userAgent
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
-    final proxy = NetworkConfig.fromSettings().proxyForUri(Uri.parse(url));
-    return [
-      '-s',
-      ...extra,
-      if (proxy != null) ...['-x', 'http://${proxy.host}:${proxy.port}'],
-      '-A',
-      ua,
-      '-H',
-      'Cookie: $cookies',
-      url,
-    ];
-  }
-
   static Future<String?> curlFetch(String url,
       {bool bypassCache = false}) async {
     final r = await curlFetchDetailed(url, bypassCache: bypassCache);
@@ -387,52 +360,29 @@ class FlareSolverrService {
     final cookies = GStorage.getSetting(SettingsKeys.flareSolverrCookies);
     if (cookies.isEmpty) return null;
     final ua = GStorage.getSetting(SettingsKeys.flareSolverrUA);
-    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final exe = '$root\\System32\\curl.exe';
-    if (!File(exe).existsSync()) return null;
-    // [my优化] 临时目录复用 (原每请求 createTemp + recursive delete,
-    // 热路径两次目录系统调用; 固定名覆盖写即可)
-    final tmp = _curlWorkDir ??=
-        await Directory.systemTemp.createTemp('kazumi-curl-');
+    // [my修复 F17+F18 20261128] curl 可执行解析走 PATH 化共享判定, 执行/
+    // 解析收口统一 runCurl (白名单代理/UA 缺省/超时语义不变)
+    CurlHttpResponse r;
     try {
-      final headFile = '${tmp.path}${Platform.pathSeparator}headers.txt';
-      final bodyFile = '${tmp.path}${Platform.pathSeparator}body.html';
-      final sw = Stopwatch()..start();
-      final r = await Process.run(
-        exe,
-        buildCurlArgs(
-          url: url,
-          cookies: cookies,
-          userAgent: ua,
-          extra: [
-            '--max-time',
-            '20',
-            '-D',
-            headFile,
-            '-o',
-            bodyFile,
-          ],
-        ),
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
-      );
-      final elapsed = sw.elapsedMilliseconds;
-      final headText = await File(headFile).readAsString();
-      final body = await File(bodyFile).readAsString();
-      final status = int.tryParse(RegExp(r'HTTP/[\d.]+\s+(\d{3})')
-              .firstMatch(headText)
-              ?.group(1) ??
-          '') ??
-      0;
-      final headers = <String, String>{
-        for (final line in headText.split('\n').skip(1))
-          if (line.contains(':'))
-            line.substring(0, line.indexOf(':')).trim().toLowerCase():
-                line.substring(line.indexOf(':') + 1).trim(),
-      };
+      r = await runCurl(CurlHttpRequest(
+        url: url,
+        cookie: cookies,
+        userAgent: ua,
+        maxTimeSeconds: 20,
+        proxyArgs: curlProxyArgsFor(Uri.parse(url)),
+      ));
+    } catch (e) {
+      KazumiLogger().w('FlareSolverr: curl fetch error: $e');
+      return null;
+    }
+    {
+      final body = r.bodyText;
+      final elapsed = r.elapsedMs;
+      final status = r.statusCode;
+      final headers = r.headers;
       if (r.exitCode != 0 || body.isEmpty) {
         KazumiLogger().w(
-            'FlareSolverr: curl fetch null | ${elapsed}ms exit=${r.exitCode} status=$status len=${body.length} stderr=${r.stderr.toString().trim()}');
+            'FlareSolverr: curl fetch null | ${elapsed}ms exit=${r.exitCode} status=$status len=${body.length}');
         return null;
       }
       final result = CurlFetchResult(
@@ -460,9 +410,6 @@ class FlareSolverrService {
             'FlareSolverr: curl ${elapsed}ms status=$status len=${body.length} 挑战=$challenged');
       }
       return result;
-    } catch (e) {
-      KazumiLogger().w('FlareSolverr: curl fetch error: $e');
-      return null;
     }
   }
 

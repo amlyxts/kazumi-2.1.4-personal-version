@@ -7,7 +7,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +23,7 @@ import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/pages/video/video_playback_args.dart';
 import 'package:kazumi/plugins/plugins.dart';
+import 'package:kazumi/utils/curl_runner.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
 import 'package:kazumi/pages/adult_collect/bgm_candidate_picker.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
@@ -298,34 +298,22 @@ class _DirectSearchPageState extends State<DirectSearchPage>
     return _parseCards(body);
   }
 
-  String? get _curlExe {
-    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final exe = '$root\\System32\\curl.exe';
-    return File(exe).existsSync() ? exe : null;
-  }
-
   Future<_ListPage?> _fetchViaCurl(String url) async {
     if (_fsCookies == null) return null;
-    final exe = _curlExe;
-    if (exe == null) return null;
     try {
       // [my修复] 不带 --compressed: Win10 内置 curl 8.4.0 (Schannel) 不支持
       // 该参数, 直接 exit 2 空输出, 快速通道上线以来从未真正生效过。
-      // [my优化] 参数拼装走 FlareSolverrService.buildCurlArgs 共享构造
-      final sw = Stopwatch()..start();
-      final r = await Process.run(
-        exe,
-        FlareSolverrService.buildCurlArgs(
-          url: url,
-          cookies: _fsCookies!,
-          userAgent: _fsUA ?? '',
-          extra: const ['--max-time', '20'],
-        ),
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
-      );
-      final elapsed = sw.elapsedMilliseconds;
-      final body = r.stdout.toString();
+      // [my修复 F17+F18 20261128] curl 可执行解析走 PATH 化共享判定 (POSIX
+      // 恢复可用), 执行/解析收口统一 runCurl (白名单代理/UA 缺省/超时不变)
+      final r = await runCurl(CurlHttpRequest(
+        url: url,
+        cookie: _fsCookies!,
+        userAgent: _fsUA ?? '',
+        maxTimeSeconds: 20,
+        proxyArgs: curlProxyArgsFor(Uri.parse(url)),
+      ));
+      final elapsed = r.elapsedMs;
+      final body = r.bodyText;
       final page = _consumeListBody(body);
       if (page != null) {
         if (elapsed > 1500) {
@@ -337,7 +325,7 @@ class _DirectSearchPageState extends State<DirectSearchPage>
         }
       } else {
         KazumiLogger().w(
-            'DirectSearch: curl fast path null | ${elapsed}ms exit=${r.exitCode} len=${body.length} challenge=${body.contains('challenge-platform')} stderr=${r.stderr.toString().trim()}');
+            'DirectSearch: curl fast path null | ${elapsed}ms exit=${r.exitCode} len=${body.length} challenge=${body.contains('challenge-platform')}');
       }
       return page;
     } catch (e) {

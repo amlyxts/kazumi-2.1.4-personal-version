@@ -19,6 +19,7 @@ import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
+import 'package:kazumi/utils/curl_runner.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 
@@ -159,86 +160,45 @@ class BgmWebService {
   // direct_search 的 CF 拦截同型, 系统 curl 走 Schannel 指纹可过)。
   // [my重构] 现仅两条路径使用: 非 Windows 平台的 search 与 webLogin
   // (Windows 搜索/删除已全量走 WebView, 见上方传输层分派说明)。
-  static String? get _curlExe {
-    final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-    final exe = '$root\\System32\\curl.exe';
-    return File(exe).existsSync() ? exe : null;
-  }
-
-  static Directory? _curlWorkDir;
-
+  // [my修复 F17+F18 20261128] curl 可执行解析走 PATH 化共享判定 (POSIX
+  // 恢复可用——原 System32 硬编码使 Linux/macOS 恒报 curl.exe 不可用),
+  // 执行/响应解析收口统一 runCurl (Clash 代理缺省/UA/表单 POST/超时不变)。
   static Future<_BgmCurlResponse> _curlRequest(String method, String url,
       {String cookie = '',
       bool followRedirects = false,
       Map<String, String>? formFields}) async {
-    final exe = _curlExe;
-    if (exe == null) {
-      throw Exception('curl.exe 不可用 — bgm 网页线依赖系统 curl 传输');
-    }
-    final tmp =
-        _curlWorkDir ??= await Directory.systemTemp.createTemp('kazumi-bgm-');
-    final headFile = '${tmp.path}${Platform.pathSeparator}h.txt';
-    final bodyFile = '${tmp.path}${Platform.pathSeparator}b.txt';
     // 代理语义与原 dart 栈一致: 默认走 Clash, KAZUMI_NO_CLASH=1 直连
-    final proxy = Platform.environment['KAZUMI_NO_CLASH'] == '1'
-        ? null
+    final proxyArgs = Platform.environment['KAZUMI_NO_CLASH'] == '1'
+        ? const <String>[]
         : const ['--proxy', 'http://127.0.0.1:7897'];
-    final args = <String>[
-      '-s',
-      '--max-time',
-      '25',
-      '-D',
-      headFile,
-      '-o',
-      bodyFile,
-      ...?proxy,
-      '-A',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
-      if (cookie.isNotEmpty) ...['-H', 'Cookie: $cookie'],
-      if (method == 'POST') ...[
-        '-X',
-        'POST',
-        '-H',
-        'Content-Type: application/x-www-form-urlencoded',
-        '--data-raw',
-        (formFields ?? const {}).entries
-            .map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}')
-            .join('&'),
-      ],
-      if (followRedirects) '-L',
-      url,
-    ];
-    final r = await Process.run(exe, args);
+    final r = await runCurl(CurlHttpRequest(
+      url: url,
+      method: method,
+      cookie: cookie,
+      userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+      body: method == 'POST'
+          ? (formFields ?? const {}).entries
+              .map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}')
+              .join('&')
+          : null,
+      contentType:
+          method == 'POST' ? 'application/x-www-form-urlencoded' : null,
+      followRedirects: followRedirects,
+      maxTimeSeconds: 25,
+      proxyArgs: proxyArgs,
+    ));
     if (r.exitCode != 0) {
       throw Exception('curl 传输失败 (exit ${r.exitCode})');
     }
-    final headText = await File(headFile).readAsString();
-    final bytes = await File(bodyFile).readAsBytes();
-    var statusCode = 0;
-    final setCookies = <String>[];
-    String? location;
-    for (final rawLine in headText.split('\n')) {
-      final line = rawLine.trim();
-      final m = RegExp(r'^HTTP/[\d.]+\s+(\d{3})').firstMatch(line);
-      if (m != null) {
-        statusCode = int.parse(m.group(1)!);
-        continue;
-      }
-      final i = line.indexOf(':');
-      if (i <= 0) continue;
-      final name = line.substring(0, i).toLowerCase();
-      final value = line.substring(i + 1).trim();
-      if (name == 'set-cookie') setCookies.add(value);
-      if (name == 'location') location = value;
-    }
     KazumiLogger().i(
-        'BgmCurl: $method ${Uri.parse(url).host}${Uri.parse(url).path} -> $statusCode, ${bytes.length}B, redirects=${followRedirects ? "on" : "off"}, loc=${location ?? "-"}');
+        'BgmCurl: $method ${Uri.parse(url).host}${Uri.parse(url).path} -> ${r.statusCode}, ${r.bodyBytes.length}B, redirects=${followRedirects ? "on" : "off"}, loc=${r.location ?? "-"}');
     return _BgmCurlResponse(
-      statusCode: statusCode,
-      setCookies: setCookies,
-      location: location,
-      body: utf8.decode(bytes, allowMalformed: true),
-      bytes: bytes,
+      statusCode: r.statusCode,
+      setCookies: r.setCookies,
+      location: r.location,
+      body: r.bodyText,
+      bytes: r.bodyBytes,
     );
   }
 

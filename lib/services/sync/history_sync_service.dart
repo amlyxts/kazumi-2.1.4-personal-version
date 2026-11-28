@@ -34,15 +34,52 @@ class HistorySyncService {
   final AsyncSerialQueue _sequenceQueue = AsyncSerialQueue();
   int _captureSequence = 0;
 
+  /// [my修复 F2 20261128] 历史同步设备身份 V2（修 P0-1 双端同身份互删）：
+  /// 旧键 historySyncDeviceId 注册同步 → 跨设备漫游成共享身份；V2 键在
+  /// settingsSyncExcluded 名单，每设备本地生成、永不上云。历史事件发布/
+  /// 清理一律用 V2。旧键保留现值不删（旧构建兼容锚点 + 回滚路径）。
   Future<String> getDeviceId() async {
     return _sequenceQueue.run(() async {
-      final existing = GStorage.getSetting(SettingsKeys.historySyncDeviceId);
+      final existing = GStorage.getSetting(SettingsKeys.historyDeviceIdV2);
       if (existing.isNotEmpty) {
         return existing;
       }
       final deviceId = HistorySyncDevice.generateDeviceId();
-      await GStorage.putSetting(SettingsKeys.historySyncDeviceId, deviceId);
+      await GStorage.putSetting(SettingsKeys.historyDeviceIdV2, deviceId);
       return deviceId;
+    });
+  }
+
+  /// [my修复 F2] 序列号引导：V2 身份首次发布前（以及每次同步时幂等执行）
+  /// 扫描云端现存事件日志的最大 seq，把本地计数抬到其上——旧键时代
+  /// historySyncSequence 曾注册同步、可能被对端低值回写，直接沿用会给
+  /// (id,seq) 冲突留缝。文件为已下载到本地的云端日志（零额外请求）。
+  Future<void> bootstrapSequenceFromFiles(Iterable<File> eventFiles) async {
+    var maxSeq = 0;
+    for (final file in eventFiles) {
+      if (!await file.exists()) continue;
+      final lines = file
+          .openRead()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (final rawLine in lines) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        try {
+          final seq = (jsonDecode(line) as Map)['seq'];
+          if (seq is num && seq > maxSeq) maxSeq = seq.toInt();
+        } catch (_) {}
+      }
+    }
+    if (maxSeq <= 0) return;
+    await _sequenceQueue.run(() async {
+      final current = GStorage.getSetting(SettingsKeys.historySyncSequence);
+      if (current < maxSeq) {
+        await GStorage.putSetting(SettingsKeys.historySyncSequence, maxSeq);
+        KazumiLogger().i(
+          'HistorySync: sequence bootstrapped from cloud logs ($current -> $maxSeq)',
+        );
+      }
     });
   }
 

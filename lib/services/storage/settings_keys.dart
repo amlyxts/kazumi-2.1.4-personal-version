@@ -791,11 +791,22 @@ class SettingsKeys {
     true,
     group: SettingGroup.player,
   );
+  /// [my修复 F2 20261128] 历史同步设备身份 V2（修 P0-1 跨设备身份漫游）。
+  /// 旧键 historySyncDeviceId 是注册同步的共享身份——手机/PC 拿到同一 id 后
+  /// 双端 (id,seq) 冲突互删日志。V2 有意注册进 all 但同时列入排除名单：
+  /// 每设备本地生成、永不上云。旧键保留现值不删（旧版本兼容锚点 + 回滚路径）。
+  static const historyDeviceIdV2 = SettingKey<String>(
+    'historyDeviceIdV2',
+    '',
+    group: SettingGroup.sync,
+  );
   static const historySyncDeviceId = SettingKey<String>(
     _SettingBoxKey.historySyncDeviceId,
     '',
     group: SettingGroup.sync,
   );
+  // [my修复 F2] 序列号改每设备本地（原注册同步会让对端低序列回写回退本地
+  // 计数）；V2 身份首次发布前由云端现存日志最大 seq 引导（防 (id,seq) 冲突）。
   static const historySyncSequence = SettingKey<int>(
     _SettingBoxKey.historySyncSequence,
     0,
@@ -946,6 +957,7 @@ class SettingsKeys {
     bangumiImmediateSyncToastEnable,
     brightnessVolumeGesture,
     historySyncDeviceId,
+    historyDeviceIdV2,
     historySyncSequence,
     historySyncSnapshotInitialized,
     playerControllerLayerDisappearTime,
@@ -1011,6 +1023,9 @@ class SettingsKeys {
     'danmakuShieldSyncState',
     'danmakuShieldSyncCorruptState',
     'historySyncSnapshotInitialized',
+    // [my修复 F2 20261128] 历史身份 V2 与序列号：每设备本地（见键定义处注释）
+    'historyDeviceIdV2',
+    'historySyncSequence',
     // [my新增] 界面设置块 (interface_settings.dart 读写全部键): 每设备
     // 观感独立, 不跨设备同步
     'showRating',

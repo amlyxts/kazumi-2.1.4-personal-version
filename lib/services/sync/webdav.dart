@@ -672,6 +672,11 @@ class WebDav {
 
       final snapshotInitialized =
           GStorage.getSetting(SettingsKeys.historySyncSnapshotInitialized);
+      // [my修复 F2] V2 身份切换后首次发布前（幂等）：用云端现存日志最大 seq
+      // 引导本地序列计数，防 (id,seq) 冲突（零额外网络请求，文件已下载）。
+      await historySync.bootstrapSequenceFromFiles(
+        downloads.eventFiles.map((eventFile) => eventFile.localFile),
+      );
       final localBatch = await historySync.prepareLocalLogs(
         runDirectory: runDirectory,
         forceCheckpoint: snapshotInitialized != true ||

@@ -14,7 +14,9 @@ import 'package:kazumi/services/logging/logger.dart';
 /// - 无 ETag/If-Match 条件保护 → 用内容代际比对做事后冲突检测。
 ///
 /// 发布序列（安全等级 A：竞争锁 + 版本化恢复点 + 代际比对 + 每步校验）：
-///   0. 获取锁: PUT 声明 → COPY 声明到 `$dest.lock`（201=获锁 / 409=冲突中止）
+///   0. 获取锁: PUT 声明 → COPY 声明到 `$dest.lock`（201=获锁 / 409=冲突
+///      中止——超阈值疑似失效 lockStale / 活跃冲突 lockConflict，均不自动
+///      删除既有锁，须人工确认旧发布进程停止后清理）
 ///   1. PUT 内容 → `$dest.cache.DEVICE.txId`（旧残留一致可复用）
 ///   2. GET 临时件回读校验（大小+MD5 == 本地）
 ///   3. 恢复点: COPY 目标 → `$dest.prev.DEVICE.NNN` → 回读校验
@@ -22,7 +24,8 @@ import 'package:kazumi/services/logging/logger.dart';
 ///   5. DELETE 目标
 ///   6. MOVE 临时件 → 目标（失败退避 15/30/60s ×3；仍败=保留 temp+prev 报告，
 ///      禁止 PUT 目标兜底）
-///   7. GET 目标校验 == 本地（失败 → COPY 最新恢复点重建旧版）
+///   7. GET 目标校验 == 本地（失败 → 校验锁仍归我后，COPY 最新恢复点重建旧版；
+///      锁被抢时不触碰目标）
 ///   8. 释放锁（GET 校验 txId 后 DELETE；每关键阶段校验锁仍归我）
 ///
 /// 中断恢复：temp 残留→回读复用；prev 残留→序号递增；目标缺失→先 COPY
@@ -57,8 +60,8 @@ enum WebDavPublishFailureKind {
   /// 锁被其他设备/实例持有（保留 claim 证据，中止发布）。
   lockConflict,
 
-  /// 锁疑似失效（持有者时间戳超阈值且为异设备）——按设计不自动回收，
-  /// 需用户确认旧进程停止后人工清理。
+  /// 锁疑似失效（持有者时间戳超阈值，不限持有者设备）——按设计不自动
+  /// 回收，必须确认旧发布进程已停止后人工/受控清理。
   lockStale,
 
   /// 内容代际比对不一致：检测到并发发布，放弃本次覆盖（目标完好），
@@ -167,63 +170,54 @@ class WebDavRemoteFileCommitter {
     // ---- 0. 获取锁（COPY 竞争 test-and-set）----
     await _writeLockClaim(
         stagingPath, deviceId, txId, destinationPath, scratchDirectory, ops);
-    var copyStatus = await ops.copyNoOverwrite(stagingPath, lockPath);
+    final copyStatus = await ops.copyNoOverwrite(stagingPath, lockPath);
     if (copyStatus != 201 && copyStatus != 204) {
+      // [my修复 F1b 20261128] 锁冲突统一安全语义（审查修正）：删除
+      // isOwnStale 自动删锁重竞争分支。同设备多实例共享同一持久化
+      // deviceId——另一活实例正持锁时自动删锁 = 双获竞争；发布阻塞超
+      // 阈值后恢复的旧进程所依赖的锁也会被新进程拆除（其阶段校验失去
+      // 协调依据）。现统一，对任意持有者：
+      // - 超阈值 → lockStale 疑似失效，不自动删除；必须确认旧发布进程
+      //   已停止后人工/受控清理，再重走发布；
+      // - 未超阈值 → lockConflict 活跃冲突（含同设备另一实例情形）。
+      // 两种情况都保留 claim 证据（staging 不删）并中止发布。
       final holder = await _readLockClaim(lockPath, ops);
-      // 过期锁处理（设计约束：不允许仅凭时间戳自动回收他设备锁——坚果云
-      // PUT 中断会留半截文件，无法安全覆盖已有锁）：
-      // - 异设备持有 → 报告锁冲突（含 holder/ts），保留 claim 证据，中止；
-      //   需用户确认旧进程停止后人工清理再竞争。
-      // - 本设备持有（上次进程崩溃遗留，本进程可确证其已死）→ 安全自愈：
-      //   删旧锁重新竞争一次。
       final holderId = holder?['holder']?.toString();
       final createdAt = (holder?['createdAt'] as num?)?.toInt();
-      final isForeignStale = holderId != null &&
-          holderId != deviceId &&
-          createdAt != null &&
+      final isStale = createdAt != null &&
           DateTime.now()
               .isAfter(DateTime.fromMillisecondsSinceEpoch(createdAt * 1000)
                   .add(config.lockStaleThreshold));
-      final isOwnStale = holderId == deviceId;
-      if (isForeignStale) {
+      if (isStale) {
         throw WebDavPublishException(
           WebDavPublishFailureKind.lockStale,
-          '发布锁疑似失效（异设备持有且超 ${config.lockStaleThreshold.inSeconds}s，'
-          '按设计不自动回收，需人工确认后清理）',
+          '发布锁疑似失效（持有者 ${holderId ?? '未知'}，超 '
+          '${config.lockStaleThreshold.inSeconds}s——按设计不自动回收，'
+          '确认旧发布进程已停止后人工清理该锁，再重试发布）',
           details: {
             'lock': lockPath,
             'holder': holderId,
+            'holderTxId': holder?['txId'],
             'createdAt': createdAt,
             'myClaim': stagingPath,
           },
         );
       }
-      if (isOwnStale) {
-        try {
-          await ops.delete(lockPath);
-        } catch (_) {}
-        copyStatus = await ops.copyNoOverwrite(stagingPath, lockPath);
-        if (copyStatus != 201 && copyStatus != 204) {
-          throw WebDavPublishException(
-            WebDavPublishFailureKind.lockConflict,
-            '本设备自愈删锁后重竞争仍失败 status=$copyStatus',
-            details: {'lock': lockPath, 'myClaim': stagingPath},
-          );
-        }
-      } else {
-        // 保留 claim 证据（staging 不删），报告锁冲突。
-        throw WebDavPublishException(
-          WebDavPublishFailureKind.lockConflict,
-          '发布锁被持有（COPY 竞争失败 status=$copyStatus）',
-          details: {
-            'lock': lockPath,
-            'holder': holder?['holder'],
-            'holderTxId': holder?['txId'],
-            'createdAt': holder?['createdAt'],
-            'myClaim': stagingPath,
-          },
-        );
-      }
+      // 保留 claim 证据（staging 不删），报告锁冲突。
+      throw WebDavPublishException(
+        WebDavPublishFailureKind.lockConflict,
+        holderId == deviceId
+            ? '发布锁被本设备另一实例持有（同 deviceId）；若确认当前无其他'
+                '实例在发布，请人工清理该锁后重试'
+            : '发布锁被其他设备/实例持有（COPY 竞争失败 status=$copyStatus）',
+        details: {
+          'lock': lockPath,
+          'holder': holder?['holder'],
+          'holderTxId': holder?['txId'],
+          'createdAt': holder?['createdAt'],
+          'myClaim': stagingPath,
+        },
+      );
     }
     if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
       throw WebDavPublishException(
@@ -361,18 +355,27 @@ class WebDavRemoteFileCommitter {
       final finalBytes = await _tryGetBytes(destinationPath, ops);
       final localBytes = await File(sourceFilePath).readAsBytes();
       if (finalBytes == null || !_bytesEqual(finalBytes, localBytes)) {
-        // 校验失败 → COPY 最新恢复点重建旧版 → 释放锁 → 报告。
-        final restored = await _restoreNewestRecoveryPoint(
-          destinationPath: destinationPath,
-          parentPath: parentPath,
-          ops: ops,
-        );
+        // [my修复 F1b] 重建含 DELETE（恢复点覆盖语义）——执行前必须确认
+        // 锁仍归我；锁被抢时不触碰目标（可能是抢锁方正在写的内容），
+        // temp 保留可人工恢复。
+        final lockStillOurs = await _verifyLockIsOurs(lockPath, txId, ops);
+        var restored = false;
+        if (lockStillOurs) {
+          restored = await _restoreNewestRecoveryPoint(
+            destinationPath: destinationPath,
+            parentPath: parentPath,
+            ops: ops,
+          );
+        }
         throw WebDavPublishException(
           WebDavPublishFailureKind.verifyFailedRestored,
-          restored
-              ? '目标校验失败，已从恢复点重建旧版'
-              : '目标校验失败且无可用恢复点（目标保持缺失，临时件保留可人工恢复）',
-          details: {'temp': tempPath},
+          !lockStillOurs
+              ? '目标校验失败且锁已非我方持有——不触碰目标（避免干扰持锁方），'
+                  '临时件保留可人工恢复'
+              : restored
+                  ? '目标校验失败，已从恢复点重建旧版'
+                  : '目标校验失败且无可用恢复点（目标保持缺失，临时件保留可人工恢复）',
+          details: {'temp': tempPath, 'lockStillOurs': lockStillOurs},
         );
       }
 

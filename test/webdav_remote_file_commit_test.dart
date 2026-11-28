@@ -231,18 +231,101 @@ void main() {
     expect(ops.files['/kazumiSync/settings.json.lock'], isNotNull);
   });
 
-  test('本设备过期锁（进程崩溃遗留）：自动自愈并完成发布', () async {
-    ops.files['/kazumiSync/settings.json.lock'] = utf8.encode(
-      jsonEncode({
-        'holder': deviceId,
-        'txId': 'dead-tx',
-        'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 600,
-        'target': 'settings.json',
-      }),
+  test('[F1b] 本设备过期锁（长时间阻塞/崩溃遗留）：统一标记疑似失效，'
+      '不自动删除——阻塞旧进程恢复后其锁仍完好', () async {
+    const oldTxId = 'blocked-old-tx';
+    final oldClaim = utf8.encode(jsonEncode({
+      'holder': deviceId,
+      'txId': oldTxId,
+      'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 600,
+      'target': 'settings.json',
+    }));
+    ops.files['/kazumiSync/settings.json.lock'] = oldClaim;
+
+    await expectLater(
+      publish(content: 'v1'),
+      throwsA(isA<WebDavPublishException>()
+          .having((e) => e.kind, 'kind', WebDavPublishFailureKind.lockStale)),
     );
+    // 锁未被自动删除（旧 txId 原样保留 = 阻塞旧进程恢复后阶段校验仍通过）
+    expect(ops.files['/kazumiSync/settings.json.lock'], oldClaim);
+    // 未继续发布（无临时件上传）
+    expect(ops.putCalls.any((p) => p.contains('.cache.')), isFalse);
+  });
+
+  test('[F1b] 同设备多实例竞争：本设备新鲜锁视为活跃冲突（lockConflict），'
+      '不删除', () async {
+    final rivalClaim = utf8.encode(jsonEncode({
+      'holder': deviceId, // 同 deviceId = 本机另一实例
+      'txId': 'other-instance-tx',
+      'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'target': 'settings.json',
+    }));
+    ops.files['/kazumiSync/settings.json.lock'] = rivalClaim;
+
+    await expectLater(
+      publish(content: 'v1'),
+      throwsA(isA<WebDavPublishException>()
+          .having((e) => e.kind, 'kind', WebDavPublishFailureKind.lockConflict)
+          .having((e) => e.message, 'message', contains('另一实例'))),
+    );
+    expect(ops.files['/kazumiSync/settings.json.lock'], rivalClaim);
+    expect(ops.putCalls.any((p) => p.contains('.cache.')), isFalse);
+  });
+
+  test('[F1b] 锁恢复：人工确认旧进程停止并受控清理锁后，发布成功', () async {
+    // 1. 预置本设备过期锁 → 发布被拒（lockStale），锁不被自动删除
+    final oldClaim = utf8.encode(jsonEncode({
+      'holder': deviceId,
+      'txId': 'blocked-old-tx',
+      'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 600,
+      'target': 'settings.json',
+    }));
+    ops.files['/kazumiSync/settings.json.lock'] = oldClaim;
+    await expectLater(
+      publish(content: 'v1'),
+      throwsA(isA<WebDavPublishException>()
+          .having((e) => e.kind, 'kind', WebDavPublishFailureKind.lockStale)),
+    );
+    expect(ops.files['/kazumiSync/settings.json.lock'], oldClaim);
+    // 2. 模拟"确认旧进程已停止后"的人工/受控清理（非发布流程自动行为）
+    await ops.delete('/kazumiSync/settings.json.lock');
+    // 3. 重走发布 → 成功，完成后锁释放
     await publish(content: 'v1');
     expect(ops.files['/kazumiSync/settings.json'], utf8.encode('v1'));
     expect(ops.files.containsKey('/kazumiSync/settings.json.lock'), isFalse);
+  });
+
+  test('[F1b] 锁回读校验失败（获锁后被第三方覆盖）：不删除他人锁，'
+      '不继续发布', () async {
+    final rivalClaim = utf8.encode(jsonEncode({
+      'holder': 'rival9999',
+      'txId': 'rival-tx',
+      'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'target': 'settings.json',
+    }));
+    var lockCopied = false;
+    ops.copyHook = (source, destination) {
+      if (destination == '/kazumiSync/settings.json.lock') {
+        lockCopied = true;
+      }
+      return 0; // 我方 COPY 正常成功
+    };
+    ops.getHook = (path) {
+      if (lockCopied && path == '/kazumiSync/settings.json.lock') {
+        ops.files['/kazumiSync/settings.json.lock'] = rivalClaim;
+      }
+    };
+    await expectLater(
+      publish(content: 'v1'),
+      throwsA(isA<WebDavPublishException>()
+          .having((e) => e.kind, 'kind', WebDavPublishFailureKind.lockConflict)
+          .having((e) => e.message, 'message', contains('锁回读校验失败'))),
+    );
+    // 他人锁原样保留（txId 不符 → 绝不 DELETE）
+    expect(ops.files['/kazumiSync/settings.json.lock'], rivalClaim);
+    // 未继续发布（无临时件上传）
+    expect(ops.putCalls.any((p) => p.contains('.cache.')), isFalse);
   });
 
   test('中断恢复：目标缺失但有恢复点 → 先重建旧版再完成新发布', () async {
@@ -334,6 +417,44 @@ void main() {
     );
     // 旧版已重建
     expect(ops.files['/kazumiSync/settings.json'], utf8.encode('v1'));
+  });
+
+  test('[F1b] 校验失败阶段锁已被抢：不触碰目标（不执行恢复 DELETE/COPY）',
+      () async {
+    await publish(content: 'v1');
+    // MOVE 成功后：锁被第三方覆盖 + 目标校验读到异常内容。
+    var verifyGet = false;
+    final rivalClaim = utf8.encode(jsonEncode({
+      'holder': 'rival9999',
+      'txId': 'rival-tx',
+      'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'target': 'settings.json',
+    }));
+    ops.getHook = (path) {
+      if (path == '/kazumiSync/settings.json' && verifyGet) {
+        ops.files['/kazumiSync/settings.json'] = utf8.encode('corrupted');
+      }
+    };
+    ops.moveHook = (source, destination) {
+      if (destination == '/kazumiSync/settings.json' &&
+          source.contains('.cache.')) {
+        verifyGet = true;
+        // 模拟 MOVE 后、校验前锁被抢
+        ops.files['/kazumiSync/settings.json.lock'] = rivalClaim;
+      }
+      return 0;
+    };
+    await expectLater(
+      publish(content: 'v2'),
+      throwsA(isA<WebDavPublishException>()
+          .having((e) => e.kind, 'kind',
+              WebDavPublishFailureKind.verifyFailedRestored)
+          .having((e) => e.message, 'message', contains('锁已非我方持有'))),
+    );
+    // 未执行恢复（目标保持异常内容，未被改写为 v1）
+    expect(ops.files['/kazumiSync/settings.json'], utf8.encode('corrupted'));
+    // 他人锁未被删除
+    expect(ops.files['/kazumiSync/settings.json.lock'], rivalClaim);
   });
 
   group('读取端多级回退', () {

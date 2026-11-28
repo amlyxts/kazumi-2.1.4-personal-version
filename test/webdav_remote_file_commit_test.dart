@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/sync/webdav_remote_file_commit.dart';
 import 'package:logger/logger.dart';
 
@@ -24,11 +23,6 @@ class _FakeOps implements WebDavPublishOps {
   void Function(String path)? getHook;
 
   final List<String> putCalls = [];
-
-  String? _parentOf(String path) {
-    final index = path.lastIndexOf('/');
-    return index <= 0 ? null : path.substring(0, index);
-  }
 
   bool _exists(String path) => files.containsKey(path);
 

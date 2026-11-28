@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:webdav_client/webdav_client.dart' as webdav;
@@ -140,6 +141,11 @@ class WebDav {
       const WebDavRemoteFileCommitter();
   final WebDavRemoteFileReader _remoteFileReader =
       const WebDavRemoteFileReader();
+
+  /// [my修复 F1] 发布低层操作注入点（单测用内存 WebDAV 语义替代真实请求，
+  /// 同时覆盖锁/恢复点/代际比对全序列）。
+  @visibleForTesting
+  WebDavPublishOps? publishOpsOverride;
 
   String? _cachedPublishDeviceId;
 
@@ -942,7 +948,8 @@ class WebDav {
     }
   }
 
-  WebDavPublishOps _publishOps() => _WebDavClientPublishOps(client);
+  WebDavPublishOps _publishOps() =>
+      publishOpsOverride ?? _WebDavClientPublishOps(client);
 
   /// 发布用设备标识（每设备独立、首次使用生成、8 位 hex 不含点——恢复点
   /// 文件名解析依赖此约束）。

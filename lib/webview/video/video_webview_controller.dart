@@ -73,6 +73,19 @@ abstract class VideoWebviewController<T> {
     ));
   }
 
+  /// [my修复 F19 20261128] HLS 判定（平台无关 demuxer hint）：URL 路径
+  /// .m3u8 → hls，其余 auto。Windows 通道有原生 m3u8 事件；其余平台在
+  /// 嗅探回调（JS 通道）按 URL 形态判定，播放侧 demuxer hint 消费端
+  /// (player_playback_controller) 零改动。
+  @protected
+  VideoSourceFormat detectFormatFromUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.path.toLowerCase().endsWith('.m3u8')) {
+      return VideoSourceFormat.hls;
+    }
+    return VideoSourceFormat.auto;
+  }
+
   void disposeEventControllers() {
     if (!initEventController.isClosed) {
       initEventController.close();

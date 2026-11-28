@@ -109,7 +109,11 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
                 .add('Loading video source ${decodeVideoSource(messageItem)}');
             unloadPage();
             final videoUrl = decodeVideoSource(messageItem);
-            notifyVideoSourceResolved(videoUrl);
+            // [my修复 F19 20261128] .m3u8 形态 → hls demuxer hint
+            notifyVideoSourceResolved(
+              videoUrl,
+              format: detectFormatFromUrl(videoUrl),
+            );
           }
         }
       }
@@ -125,7 +129,11 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
           isVideoSourceLoaded = true;
           videoLoadingEventController.add(false);
           unloadPage();
-          notifyVideoSourceResolved(videoUrl);
+          // [my修复 F19] .m3u8 形态 → hls demuxer hint
+          notifyVideoSourceResolved(
+            videoUrl,
+            format: detectFormatFromUrl(videoUrl),
+          );
         }
       }
     });

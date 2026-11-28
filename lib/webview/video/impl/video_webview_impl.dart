@@ -13,7 +13,6 @@ import 'package:kazumi/utils/http_headers.dart';
 class VideoWebviewImpl
     extends VideoWebviewController<PlatformInAppWebViewController> {
   PlatformHeadlessInAppWebView? headlessWebView;
-  bool hasRegisteredHandlers = false;
   bool useLegacyParser = false;
   Timer? videoParserTimer;
 
@@ -26,7 +25,9 @@ class VideoWebviewImpl
         initialSettings: InAppWebViewSettings(
           // [my修复 F7] 会话稳定 UA（与 mpv/下载共用，解析服务注入）
           userAgent: sessionUserAgent ?? getRandomUA(),
-          mediaPlaybackRequiresUserGesture: true,
+          // [my修复 F8 20261128] 手势放开：无头 WebView 永远等不到用户手势
+          // (本 impl 兜底旧 Android 设备, 同 Android 修复)
+          mediaPlaybackRequiresUserGesture: false,
           upgradeKnownHostsToHTTPS: false,
           mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
         ),
@@ -47,7 +48,11 @@ class VideoWebviewImpl
             isVideoSourceLoaded = true;
             videoLoadingEventController.add(false);
             unloadPage();
-            notifyVideoSourceResolved(url);
+            // [my修复 F19] HLS 判定平台无关化：.m3u8 直链带 hls format
+            notifyVideoSourceResolved(
+              url,
+              format: detectFormatFromUrl(url),
+            );
           }
           return null;
         },
@@ -80,10 +85,10 @@ class VideoWebviewImpl
   Future<void> loadUrl(String url, bool useLegacyParser,
       {int offset = 0}) async {
     await unloadPage();
-    if (!hasRegisteredHandlers) {
-      _addJavaScriptHandlers(useLegacyParser);
-      hasRegisteredHandlers = true;
-    }
+    // [my修复 F8 20261128] legacy 开关按次重建 (P1-2): 首载固化 handler 会让
+    // 运行时切换 legacy↔非 legacy 永不生效; handler 注册表按名覆盖, 重复
+    // 注册安全。
+    _addJavaScriptHandlers(useLegacyParser);
     count = 0;
     this.offset = offset;
     this.useLegacyParser = useLegacyParser;
@@ -131,7 +136,11 @@ class VideoWebviewImpl
                     'Loading video source ${decodeVideoSource(encodedUrl)}');
                 unloadPage();
                 final videoUrl = decodeVideoSource(encodedUrl);
-                notifyVideoSourceResolved(videoUrl);
+                // [my修复 F19] .m3u8 形态 → hls demuxer hint
+                notifyVideoSourceResolved(
+                  videoUrl,
+                  format: detectFormatFromUrl(videoUrl),
+                );
               }
             }
           });
@@ -148,7 +157,12 @@ class VideoWebviewImpl
               isVideoSourceLoaded = true;
               videoLoadingEventController.add(false);
               unloadPage();
-              notifyVideoSourceResolved(message);
+              // [my修复 F19] .m3u8 形态 → hls demuxer hint（含 blob/XHR
+              // #EXTM3U 通道上抛的直链）
+              notifyVideoSourceResolved(
+                message,
+                format: detectFormatFromUrl(message),
+              );
             }
           });
     }

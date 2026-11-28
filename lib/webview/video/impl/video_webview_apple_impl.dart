@@ -8,8 +8,8 @@ import 'package:kazumi/utils/media.dart';
 
 class VideoWebviewAppleImpl
     extends VideoWebviewController<PlatformInAppWebViewController> {
+
   PlatformHeadlessInAppWebView? headlessWebView;
-  bool hasInjectedScripts = false;
 
   @override
   Future<void> init() async {
@@ -36,7 +36,8 @@ class VideoWebviewAppleImpl
         initialSettings: InAppWebViewSettings(
           // [my修复 F7] 会话稳定 UA（与 mpv/下载共用，解析服务注入）
           userAgent: sessionUserAgent ?? getRandomUA(),
-          mediaPlaybackRequiresUserGesture: true,
+          // [my修复 F8 20261128] 手势放开：无头 WebView 永远等不到用户手势
+          mediaPlaybackRequiresUserGesture: false,
           useOnLoadResource: false,
           cacheEnabled: false,
           isInspectable: false,
@@ -128,11 +129,10 @@ class VideoWebviewAppleImpl
   Future<void> loadUrl(String url, bool useLegacyParser,
       {int offset = 0}) async {
     await unloadPage();
-    if (!hasInjectedScripts) {
-      addJavaScriptHandlers(useLegacyParser);
-      await addUserScripts(useLegacyParser);
-      hasInjectedScripts = true;
-    }
+    // [my修复 F8 20261128] legacy 开关按次重建 (P1-2 useLegacyParser 一次性
+    // 捕获): handler 按名覆盖安全; UserScript 追加语义 → 重加前 removeAll。
+    addJavaScriptHandlers(useLegacyParser);
+    await addUserScripts(useLegacyParser);
     count = 0;
     this.offset = offset;
     isIframeLoaded = false;
@@ -179,7 +179,11 @@ class VideoWebviewAppleImpl
                     'Loading video source ${decodeVideoSource(encodedUrl)}');
                 unloadPage();
                 final videoUrl = decodeVideoSource(encodedUrl);
-                notifyVideoSourceResolved(videoUrl);
+                // [my修复 F19 20261128] .m3u8 形态 → hls demuxer hint
+                notifyVideoSourceResolved(
+                  videoUrl,
+                  format: detectFormatFromUrl(videoUrl),
+                );
               }
             }
           });
@@ -196,7 +200,11 @@ class VideoWebviewAppleImpl
               isVideoSourceLoaded = true;
               videoLoadingEventController.add(false);
               unloadPage();
-              notifyVideoSourceResolved(message);
+              // [my修复 F19] .m3u8 形态 → hls demuxer hint
+              notifyVideoSourceResolved(
+                message,
+                format: detectFormatFromUrl(message),
+              );
             }
           });
     }

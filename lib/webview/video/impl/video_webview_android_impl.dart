@@ -12,7 +12,6 @@ import 'package:kazumi/utils/http_headers.dart';
 class VideoWebviewAndroidImpl
     extends VideoWebviewController<PlatformInAppWebViewController> {
   PlatformHeadlessInAppWebView? headlessWebView;
-  bool hasInjectedScripts = false;
   bool shouldInjectIframeRedirect = false;
 
   @override
@@ -23,7 +22,9 @@ class VideoWebviewAndroidImpl
         initialSettings: InAppWebViewSettings(
           // [my修复 F7] 会话稳定 UA（与 mpv/下载共用，解析服务注入）
           userAgent: sessionUserAgent ?? getRandomUA(),
-          mediaPlaybackRequiresUserGesture: true,
+          // [my修复 F8 20261128] 手势放开：无头 WebView 永远等不到用户手势,
+          // 自动播放被拦的站点永远不出流 (Apple/Android 同病)
+          mediaPlaybackRequiresUserGesture: false,
           cacheEnabled: false,
           blockNetworkImage: true,
           loadsImagesAutomatically: false,
@@ -52,11 +53,12 @@ class VideoWebviewAndroidImpl
   Future<void> loadUrl(String url, bool useLegacyParser,
       {int offset = 0}) async {
     await unloadPage();
-    if (!hasInjectedScripts) {
-      addJavaScriptHandlers(useLegacyParser);
-      await addUserScripts(useLegacyParser);
-      hasInjectedScripts = true;
-    }
+    // [my修复 F8 20261128] legacy 开关按次重建 (P1-2 useLegacyParser 一次性
+    // 捕获): 原实现首载固化 handler/UserScript, 运行时切换 legacy↔非 legacy
+    // 永不生效。handler 注册表按名覆盖 (重复注册安全); UserScript 追加语义
+    // → 重加前 removeAllUserScripts。
+    addJavaScriptHandlers(useLegacyParser);
+    await addUserScripts(useLegacyParser);
     count = 0;
     this.offset = offset;
     isIframeLoaded = false;
@@ -104,7 +106,11 @@ class VideoWebviewAndroidImpl
                     'Loading video source ${decodeVideoSource(encodedUrl)}');
                 unloadPage();
                 final videoUrl = decodeVideoSource(encodedUrl);
-                notifyVideoSourceResolved(videoUrl);
+                // [my修复 F19 20261128] .m3u8 形态 → hls demuxer hint
+                notifyVideoSourceResolved(
+                  videoUrl,
+                  format: detectFormatFromUrl(videoUrl),
+                );
               }
             }
           });
@@ -121,7 +127,11 @@ class VideoWebviewAndroidImpl
               isVideoSourceLoaded = true;
               videoLoadingEventController.add(false);
               unloadPage();
-              notifyVideoSourceResolved(message);
+              // [my修复 F19] .m3u8 形态 → hls demuxer hint
+              notifyVideoSourceResolved(
+                message,
+                format: detectFormatFromUrl(message),
+              );
             }
           });
     }
@@ -168,6 +178,9 @@ class VideoWebviewAndroidImpl
       scripts.add(UserScript(
         source: jsBridgeDebugScript,
         injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        // [my修复 F8] 全帧注入: 跨域 iframe 内也执行 (原仅主帧, iframe 播放
+        // 器站点 Android 恒抓不到源)
+        forMainFrameOnly: false,
       ));
     } else {
       logEventController.add('Adding VideoBridgeDebug UserScripts');
@@ -263,13 +276,19 @@ class VideoWebviewAndroidImpl
       scripts.add(UserScript(
         source: blobParserScript,
         injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        // [my修复 F8] 全帧注入 (同上)
+        forMainFrameOnly: false,
       ));
       scripts.add(UserScript(
         source: videoTagParserScript,
         injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        // [my修复 F8] 全帧注入 (同上)
+        forMainFrameOnly: false,
       ));
     }
 
+    // [my修复 F8] UserScript 追加语义: 重加前清空, 防跨次叠加 (legacy 切换)
+    await webviewController?.removeAllUserScripts();
     await webviewController?.addUserScripts(
       userScripts: scripts,
     );

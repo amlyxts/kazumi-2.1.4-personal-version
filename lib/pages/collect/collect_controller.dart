@@ -111,6 +111,54 @@ abstract class _CollectController with Store {
     loadCollectibles();
   }
 
+  /// [my修复 F4 20261128] 取消收藏统一入口（修 P1-1 三套语义中"源搜索
+  /// 取消不联动 bgm 删除"的缺口，语义已由用户拍板）：
+  /// 1. 有关联映射（adultBgmMap 本地键 → 真实 bgm id，勾选 bgm 收藏流
+  ///    入库）→ 先删 bgm 网站收藏（webview 通道，API 无删除端点）；
+  /// 2. 远端删除成功 → 清映射 + 删本地（WebDAV 变更日志照记，删除传播）；
+  /// 3. 远端删除失败 → 保留映射与本地条目不静默清理：bgmWebRemoveFailed
+  ///    置位供 UI 显示重试入口 + toast 提示，下次取消即重试；
+  /// 4. 无关联（纯直连收藏，从无 bgm 关联）→ 仅本地删除（现状语义）；
+  /// 5. 平台无 webview 通道 → 维持旧语义（仅本地删，远端跳过）。
+  /// 返回 true = 已取消；false = 远端删除失败已保留（可重试）。
+  ///
+  /// 内存失败标志（非 mobx observable：调用方操作后本就 setState 刷新，
+  /// 无需响应式订阅）。
+  bool bgmWebRemoveFailed = false;
+
+  /// [my新增] 测试注入点：替换 bgm 网页删除通道（单测不起 webview）。
+  @visibleForTesting
+  Future<bool> Function(int bgmId)? bgmWebRemoverForTest;
+
+  Future<bool> cancelCollect(BangumiItem bangumiItem) async {
+    final assoc = BgmWebService.loadMap()[bangumiItem.id.toString()];
+    final bgmId = assoc == null ? null : BgmWebService.mapBgmId(assoc);
+    if (bgmId == null || !BgmWebService.webviewFetchSupported) {
+      bgmWebRemoveFailed = false;
+      await deleteCollectLocalOnly(bangumiItem);
+      return true;
+    }
+    bool removed;
+    try {
+      removed = bgmWebRemoverForTest != null
+          ? await bgmWebRemoverForTest!(bgmId)
+          : await BgmWebService.removeSubjectCollectWeb(bgmId);
+    } catch (e) {
+      KazumiLogger().w('Collect: bgm web remove failed id=$bgmId', error: e);
+      removed = false;
+    }
+    if (!removed) {
+      // 远端失败：保留映射与本地条目，不静默清理（下次取消重试）
+      bgmWebRemoveFailed = true;
+      KazumiDialog.showToast(message: 'bgm 删除失败，已保留收藏与关联，可重试');
+      return false;
+    }
+    BgmWebService.removeAssociation(bangumiItem.id.toString());
+    bgmWebRemoveFailed = false;
+    await deleteCollectLocalOnly(bangumiItem);
+    return true;
+  }
+
   @action
   Future<void> addCollect(BangumiItem bangumiItem, {type = 1}) async {
     // [my新增] bgm 注入条目 (详情页, 真实 bgm id) 反查里番区原条目:

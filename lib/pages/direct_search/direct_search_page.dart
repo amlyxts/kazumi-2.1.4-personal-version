@@ -1033,12 +1033,21 @@ class _DirectSearchPageState extends State<DirectSearchPage>
                   if (type == null) return;
                   if (type == 0) {
                     // [my修改] 命中系列条目时取消的是整个作品的收藏
+                    // [my修复 F4 20261128] 接入统一取消入口：有关联映射
+                    // 先删 bgm 网站收藏，远端失败保留映射与本地条目可重试
+                    // （原"仅 LocalOnly 不联动 bgm"缺口）；无关联维持
+                    // 仅本地删语义。
                     final delItem =
                         matched?.bangumiItem ?? _fabricatedItem(card);
-                    _collectController.deleteCollectLocalOnly(delItem);
-                    setState(() => _refreshCollectedState());
                     KazumiDialog.dismiss();
-                    KazumiDialog.showToast(message: '已取消收藏');
+                    unawaited(_collectController
+                        .cancelCollect(delItem)
+                        .then((ok) {
+                      if (mounted) setState(() => _refreshCollectedState());
+                      if (ok) {
+                        KazumiDialog.showToast(message: '已取消收藏');
+                      }
+                    }));
                     return;
                   }
                   // 弹窗打开期间可能刚完成认领, 条目 id 会从哈希变真实条目,

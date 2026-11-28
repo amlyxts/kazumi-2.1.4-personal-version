@@ -115,8 +115,12 @@ class DanmakuShieldRepository implements IDanmakuShieldRepository {
       DanmakuShieldSyncState state, DanmakuShieldChange source) async {
     final before = getRules().toSet();
     // Commit metadata first so initialize can repair an interrupted projection.
+    // [my修复 F3 20261128] 元数据写入后必须 flush：此前 putSetting 永不
+    // fsync，"元数据先落可修复"承诺与实际不符——崩溃后规则投影已落而
+    // 元数据回卷会造成同步状态错乱。
     await GStorage.putSetting(
         SettingsKeys.danmakuShieldSyncState, state.encode());
+    await GStorage.flushSettings();
     final rules = state.rules.toSet();
     await _rules.deleteAll([
       for (final key in _rules.keys)

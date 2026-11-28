@@ -306,9 +306,11 @@ class BangumiSyncService extends ChangeNotifier {
         // 自愈 ②: 冗余真实 id 条目删除 — 作品已在里番区 (映射原条目),
         // 追番区的真实 id 副本成对重复; 删除本地并记变更 (bgm 网站收藏
         // 不动, 原条目后续类型变更时经反查路由再 POST)
+        // [my修复 F3 20261128] 删除改走 deleteCollectible (写队列+flush):
+        // 裸 box.delete 绕过收藏写队列, 崩溃窗口内删除可回卷成幽灵条目。
         for (final c in GStorage.collectibles.values.toList()) {
           if (c.section == 0 && skipRemoteIds.contains(c.bangumiItem.id)) {
-            await GStorage.collectibles.delete(c.bangumiItem.id);
+            await GStorage.deleteCollectible(c.bangumiItem.id);
             await GStorage.appendCollectChange(
               bangumiId: c.bangumiItem.id,
               action: 3,
@@ -325,11 +327,12 @@ class BangumiSyncService extends ChangeNotifier {
         // 建了一份真实 id 副本 → 成对重复 (iOS 实测)。反查命中即冗余:
         // 删除副本并记变更 (bgm 网站收藏不动, 直连条目继续代表该收藏)。
         // 纯 bgm 收藏 (无直连孪生) 不受影响 —— 其 id 不在反查表中。
+        // [my修复 F3] 删除改走 deleteCollectible (写队列+flush，同自愈②)。
         for (final c in GStorage.collectibles.values.toList()) {
           if (c.section == 1 &&
               assocReverse.containsKey(c.bangumiItem.id) &&
               c.bangumiItem.id != assocReverse[c.bangumiItem.id]) {
-            await GStorage.collectibles.delete(c.bangumiItem.id);
+            await GStorage.deleteCollectible(c.bangumiItem.id);
             await GStorage.appendCollectChange(
               bangumiId: c.bangumiItem.id,
               action: 3,

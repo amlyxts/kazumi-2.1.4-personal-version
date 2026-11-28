@@ -353,6 +353,11 @@ class GStorage {
     return _setting.put(key.name, value);
   }
 
+  /// [my修复 F3 20261128] 关键写入分级：设置同步批量拉取应用结束后一次
+  /// flush（硬崩溃不丢整批应用结果；~130 个键的日常单点写入仍走 Hive WAL，
+  /// 不逐键 fsync 放大 IO）。
+  static Future<void> flushSettings() => _setting.flush();
+
   /// [my新增] 设置框全量变更流 (设置云同步的推送触发源)。
   static Stream<void> get settingChanges => _setting.watch().map((_) {});
 

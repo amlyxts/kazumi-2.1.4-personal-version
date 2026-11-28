@@ -75,7 +75,9 @@ class HistorySyncService {
     await _sequenceQueue.run(() async {
       final current = GStorage.getSetting(SettingsKeys.historySyncSequence);
       if (current < maxSeq) {
+        // [my修复 F3] 关键写入：立即 flush（同 _nextSeq）
         await GStorage.putSetting(SettingsKeys.historySyncSequence, maxSeq);
+        await GStorage.flushSettings();
         KazumiLogger().i(
           'HistorySync: sequence bootstrapped from cloud logs ($current -> $maxSeq)',
         );
@@ -452,7 +454,10 @@ class HistorySyncService {
     return _sequenceQueue.run(() async {
       final value = GStorage.getSetting(SettingsKeys.historySyncSequence);
       final next = value + 1;
+      // [my修复 F3 20261128] 序列号立即 flush：回退会产生 (id,seq) 重复事件
+      // 被合并端按 eventId 吞掉（历史丢更新），属关键写入。
       await GStorage.putSetting(SettingsKeys.historySyncSequence, next);
+      await GStorage.flushSettings();
       return next;
     });
   }

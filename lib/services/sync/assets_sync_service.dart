@@ -136,6 +136,8 @@ class AssetsSyncService {
             await GStorage.putSettingRaw(key, e.value);
             applied++;
           }
+          // [my修复 F3 20261128] 批量应用后一次 flush：硬崩溃不丢整批
+          await GStorage.flushSettings();
         }
         GStorage.putSetting(SettingsKeys.webDavSettingsSyncUpdatedAt,
             DateTime.now().millisecondsSinceEpoch);
@@ -167,6 +169,8 @@ class AssetsSyncService {
               await GStorage.putSettingRaw(key, e.value);
               applied++;
             }
+            // [my修复 F3 20261128] 批量应用后一次 flush：硬崩溃不丢整批
+            await GStorage.flushSettings();
             KazumiLogger().i(
                 'AssetsSync: settings pulled from webdav, applied $applied');
           }

@@ -319,6 +319,27 @@ class BangumiSyncService extends ChangeNotifier {
           }
         }
 
+        // [my修复] 自愈 ③: 里番区内冗余真实 id 副本删除 — 映射表
+        // (adultBgmMap) 曾未注册同步 (20261128), 手机等设备首跑 bgm 收藏流
+        // 时反查落空, 给已有直连条目 (哈希 id + info, 映射可反查) 的作品又
+        // 建了一份真实 id 副本 → 成对重复 (iOS 实测)。反查命中即冗余:
+        // 删除副本并记变更 (bgm 网站收藏不动, 直连条目继续代表该收藏)。
+        // 纯 bgm 收藏 (无直连孪生) 不受影响 —— 其 id 不在反查表中。
+        for (final c in GStorage.collectibles.values.toList()) {
+          if (c.section == 1 &&
+              assocReverse.containsKey(c.bangumiItem.id) &&
+              c.bangumiItem.id != assocReverse[c.bangumiItem.id]) {
+            await GStorage.collectibles.delete(c.bangumiItem.id);
+            await GStorage.appendCollectChange(
+              bangumiId: c.bangumiItem.id,
+              action: 3,
+              type: c.type,
+            );
+            KazumiLogger().i(
+                'BangumiSync: redundant real-id adult twin ${c.bangumiItem.id} removed (direct entry ${assocReverse[c.bangumiItem.id]} represents it)');
+          }
+        }
+
         // 自愈 ①: 已确认 nsfw 的本地 s0 存量迁里番区 (脱敏时代原逻辑)
         if (nsfwIds.isNotEmpty) {
           onProgress?.call('正在处理 bgm nsfw 条目归区', 0, 0);

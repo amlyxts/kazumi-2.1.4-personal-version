@@ -478,7 +478,99 @@ void main() {
     expect(GStorage.collectibles.get(7003), isNull);
     expect(GStorage.collectibles.get(9001)!.section, 1);
   });
+
+  // [my新增] 自愈 ③: 手机等设备在映射未同步时代跑归区, 会给已有直连条目
+  // (哈希 id + bgmAssoc 映射) 的作品再建一份真实 id 副本 → 成对重复。
+  // bgm 收藏流应删除副本 (记删除变更), 直连条目与纯 bgm 收藏不受影响。
+  test('redundant real-id adult twins are self-healed during sync', () async {
+    await GStorage.putSetting(SettingsKeys.bgmSyncNsfwChecked, '[]');
+    BangumiItem mkItem(int id, String name) => BangumiItem(
+          id: id,
+          type: 2,
+          name: name,
+          nameCn: name,
+          summary: '',
+          airDate: '',
+          airWeekday: 1,
+          rank: 0,
+          images: const {},
+          tags: [],
+          alias: [],
+          ratingScore: 0,
+          votes: 0,
+          votesCount: [],
+          info: '',
+        );
+    // A: 直连条目 (哈希 id 9001, 里番区, 映射 bgmId=7001)
+    await GStorage.putCollectible(CollectedBangumi(
+      mkItem(9001, 'src-twin'),
+      DateTime.now(),
+      2,
+      section: 1,
+      bgmAssoc: {'bgmId': 7001, 'nameCn': ''},
+    ));
+    // B: 冗余真实 id 副本 (id=7001, 里番区, 无 info)
+    await GStorage.putCollectible(CollectedBangumi(
+      mkItem(7001, 'bgm-twin'),
+      DateTime.now(),
+      2,
+      section: 1,
+    ));
+    // C: 纯 bgm 收藏 (id=7005, 里番区, 无直连孪生 — 不可删)
+    await GStorage.putCollectible(CollectedBangumi(
+      mkItem(7005, 'pure-bgm'),
+      DateTime.now(),
+      2,
+      section: 1,
+    ));
+
+    adapter.respond = (request) async {
+      final path = request.uri.path;
+      if (path == '/v0/me') return _user();
+      if (path.startsWith('/v0/users/')) {
+        return _json({
+          'total': 2,
+          'limit': 50,
+          'offset': 0,
+          'data': [
+            {
+              'subject_id': 7001,
+              'type': 2,
+              'updated_at': '2026-01-01T00:00:00+09:00',
+              'subject': {'id': 7001, 'name': 'bgm-twin', 'name_cn': ''},
+            },
+            {
+              'subject_id': 7005,
+              'type': 2,
+              'updated_at': '2026-01-01T00:00:00+09:00',
+              'subject': {'id': 7005, 'name': 'pure-bgm', 'name_cn': ''},
+            },
+          ],
+        });
+      }
+      return _json({});
+    };
+
+    await bangumi.syncCollectibles();
+
+    // 冗余副本删除, 直连条目与纯 bgm 收藏保留
+    expect(GStorage.collectibles.get(7001), isNull);
+    expect(GStorage.collectibles.get(9001), isNotNull);
+    expect(GStorage.collectibles.get(9001)!.section, 1);
+    expect(GStorage.collectibles.get(7005), isNotNull);
+    // 副本删除不触发 bgm 网站删除 (只走本地+变更传播)
+    expect(
+        adapter.requests
+            .any((r) => r.method == 'POST' && r.uri.path.contains('7001')),
+        isFalse);
+    // 删除变更已记录 (action 3 → 传播给其他设备)
+    final changes = GStorage.collectChanges.values
+        .where((c) => c.bangumiID == 7001 && c.action == 3)
+        .toList();
+    expect(changes, isNotEmpty);
+  });
 }
+
 
 ResponseBody _json(Object data, {int status = 200}) => ResponseBody.fromString(
       jsonEncode(data),

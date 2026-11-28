@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:kazumi/webview/video/video_webview_controller.dart';
 import 'package:kazumi/services/video_source/video_source_service.dart';
+import 'package:kazumi/utils/diagnostic_dump.dart';
 
 /// WebView 视频源解析服务
 ///
@@ -102,6 +103,17 @@ class WebViewVideoSourceService implements IVideoSourceService {
       final event = await Future.any([parserFuture, cancelFuture]);
 
       request.throwIfNotCurrent(_activeRequest);
+
+      // [my修复 F15 20261128] 视频嗅探 dump 钩子: KAZUMI_SKIP_DUMP=<dir>
+      // 时落盘解析结果 (取证嗅探抓到了什么/何时), 未设 = 不落盘
+      unawaited(DiagnosticDump.dumpText(
+        'sniff',
+        episodeUrl,
+        'resolved: ${event.url}\n'
+        'offset: ${event.offset}\n'
+        'format: ${event.format.name}\n',
+        ext: 'txt',
+      ));
 
       return VideoSource(
         url: event.url,

@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_pla
 import 'package:kazumi/services/flaresolverr/flaresolverr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/utils/http_headers.dart';
+import 'package:kazumi/utils/diagnostic_dump.dart';
 import 'package:kazumi/webview/webview_env.dart';
 import 'package:webview_windows/webview_windows.dart';
 
@@ -63,18 +64,9 @@ class WebviewPageFetchService {
           ? await _fetchWindows(url, deadline)
           : await _fetchMobile(url, deadline);
       KazumiLogger().i('WebviewFetch: 成功 len=${html.length}');
-      // [my诊断] KAZUMI_SKIP_DUMP=<dir> 时落盘渲染后 HTML (选择器修复取证)
-      final dumpDir = Platform.environment['KAZUMI_SKIP_DUMP'];
-      if (dumpDir != null && dumpDir.isNotEmpty) {
-        try {
-          final u = Uri.parse(url);
-          var safe = '${u.host}${u.path.replaceAll('/', '_')}';
-          safe = safe.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '');
-          if (safe.length > 80) safe = safe.substring(0, 80);
-          File('$dumpDir/${safe}_${u.hashCode.abs() % 10000}.html')
-              .writeAsStringSync(html, flush: true);
-        } catch (_) {}
-      }
+      // [my诊断 F15] KAZUMI_SKIP_DUMP=<dir> 时落盘渲染后 HTML (选择器修复
+      // 取证)——统一走 DiagnosticDump (全路径覆盖)
+      await DiagnosticDump.dumpText('pagefetch', url, html);
       return html;
     } catch (e) {
       KazumiLogger().w('WebviewFetch: 失败 $url: $e');
@@ -105,8 +97,9 @@ class WebviewPageFetchService {
       if (html.length == lastLen) return html;
       lastLen = html.length;
     }
-    // [my诊断] 超时转储最后一次页面 + 命中标记 — 区分"页面未加载"与
-    // "挑战未自解/内容误伤", 转储文件供离线取证 (20261121 bgm 搜索超时)
+    // [my诊断 F15] 超时转储最后一次页面 + 命中标记 — 区分"页面未加载"与
+    // "挑战未自解/内容误伤"; 修复 P2-9: 原无条件写系统临时目录, 现尊重
+    // KAZUMI_SKIP_DUMP (未设 = 不落盘, 路径空)
     final dumpPath = await _dumpTimeoutPage(url, lastHtml);
     final marker = lastHtml.isEmpty
         ? '页面从未加载'
@@ -119,21 +112,10 @@ class WebviewPageFetchService {
         : 'WebviewFetch: 页面未加载 (Windows) — 请检查应用代理/网络');
   }
 
-  /// [my诊断] 超时页面转储 (系统临时目录), 供离线取证
+  /// [my诊断 F15] 超时页面转储 (KAZUMI_SKIP_DUMP 目录, 未设 = 不落盘)
   static Future<String> _dumpTimeoutPage(String url, String html) async {
     if (html.isEmpty) return '';
-    try {
-      final u = Uri.parse(url);
-      var safe = '${u.host}${u.path.replaceAll('/', '_')}';
-      safe = safe.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '');
-      if (safe.length > 60) safe = safe.substring(0, 60);
-      final file = File(
-          '${Directory.systemTemp.path}/kazumi_timeout_${safe}_${DateTime.now().millisecondsSinceEpoch % 100000}.html');
-      await file.writeAsString(html, flush: true);
-      return file.path;
-    } catch (_) {
-      return '';
-    }
+    return DiagnosticDump.dumpText('timeout', url, html);
   }
 
   Future<HeadlessWebview> _initWindows() async {

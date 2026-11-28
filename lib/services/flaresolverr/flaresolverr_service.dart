@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:kazumi/utils/diagnostic_dump.dart';
 import 'package:kazumi/request/core/network_config.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -299,6 +300,8 @@ class FlareSolverrService {
       );
       KazumiLogger().w(
           'FlareSolverr: solve ok (${elapsed}ms), cookies=${result.cookies.length}, 页面=${result.html.length}');
+      // [my修复 F15 20261128] FS 求解 dump 钩子 (KAZUMI_SKIP_DUMP, 未设 = 不落盘)
+      unawaited(DiagnosticDump.dumpText('fs-solve', url, result.html));
       // 过盾产物落盘: 浏览页 dio 快速通道跨重启复用 (首屏免求解)。
       // cf_clearance 与 UA/IP 绑定, 恢复时一并带上; 失效由挑战检测兜底。
       await GStorage.putSetting(

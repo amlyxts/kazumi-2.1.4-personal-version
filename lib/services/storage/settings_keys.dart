@@ -801,6 +801,14 @@ class SettingsKeys {
     0,
     group: SettingGroup.sync,
   );
+  // [my修复 F1 20261128] WebDAV 发布安全序列的设备标识（锁声明/设备临时件/
+  // 恢复点文件名后缀）。有意不注册进 all → 每设备独立生成（8 位 hex，不含
+  // 点，恢复点文件名解析依赖此约束）；跨设备同名会破坏锁竞争语义。
+  static const webDavPublishDeviceId = SettingKey<String>(
+    'webDavPublishDeviceId',
+    '',
+    group: SettingGroup.sync,
+  );
   static const historySyncSnapshotInitialized = SettingKey<bool>(
     _SettingBoxKey.historySyncSnapshotInitialized,
     false,

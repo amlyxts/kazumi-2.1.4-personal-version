@@ -12,7 +12,6 @@ import 'package:kazumi/utils/http_headers.dart';
 class VideoWebviewAndroidImpl
     extends VideoWebviewController<PlatformInAppWebViewController> {
   PlatformHeadlessInAppWebView? headlessWebView;
-  bool shouldInjectIframeRedirect = false;
 
   @override
   Future<void> init() async {
@@ -63,7 +62,6 @@ class VideoWebviewAndroidImpl
     this.offset = offset;
     isIframeLoaded = false;
     isVideoSourceLoaded = false;
-    shouldInjectIframeRedirect = true;
     videoLoadingEventController.add(true);
 
     await webviewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));

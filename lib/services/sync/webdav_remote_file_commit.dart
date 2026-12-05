@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/sync/webdav_lock_registry.dart';
 
 /// [my修复 F1 20261128] WebDAV 发布安全序列（修 P0-2 发布窗口丢文件）。
 ///
@@ -14,9 +15,12 @@ import 'package:kazumi/services/logging/logger.dart';
 /// - 无 ETag/If-Match 条件保护 → 用内容代际比对做事后冲突检测。
 ///
 /// 发布序列（安全等级 A：竞争锁 + 版本化恢复点 + 代际比对 + 每步校验）：
-///   0. 获取锁: PUT 声明 → COPY 声明到 `$dest.lock`（201=获锁 / 409=冲突
-///      中止——超阈值疑似失效 lockStale / 活跃冲突 lockConflict，均不自动
-///      删除既有锁，须人工确认旧发布进程停止后清理）
+///   0. 获取锁: 写前登记（登记表记录先于锁存在）→ PUT 声明 → COPY 声明到
+///      `$dest.lock`。COPY 未成功时回读锁裁决：锁内 txId 是本次 = COPY
+///      歧义实际成功；锁登记在本机且不在途 = 本机泄漏锁，删除后重抢一次；
+///      其余（未登记/他人锁）→ 删自己的暂存声明并中止——超阈值疑似失效
+///      lockStale / 活跃冲突 lockConflict，均不自动删除既有锁，须人工确认
+///      旧发布进程停止后清理（F1b 语义不变）
 ///   1. PUT 内容 → `$dest.cache.DEVICE.txId`（旧残留一致可复用）
 ///   2. GET 临时件回读校验（大小+MD5 == 本地）
 ///   3. 恢复点: COPY 目标 → `$dest.prev.DEVICE.NNN` → 回读校验
@@ -26,7 +30,11 @@ import 'package:kazumi/services/logging/logger.dart';
 ///      禁止 PUT 目标兜底）
 ///   7. GET 目标校验 == 本地（失败 → 校验锁仍归我后，COPY 最新恢复点重建旧版；
 ///      锁被抢时不触碰目标）
-///   8. 释放锁（GET 校验 txId 后 DELETE；每关键阶段校验锁仍归我）
+///   8. 释放锁（读锁校验 txId 后 DELETE；读失败按状态重试，耗尽保留登记待
+///      下次清理；每关键阶段校验锁仍归我）
+///
+/// 泄漏自愈：登记表 + 在途集合证明"本机既往事务已结束"的锁可安全删除
+/// （见 [WebDavRemoteFileCommitter.cleanupRegisteredLocks] 与抢锁重试）。
 ///
 /// 中断恢复：temp 残留→回读复用；prev 残留→序号递增；目标缺失→先 COPY
 /// 最新恢复点重建旧版再重走。
@@ -103,10 +111,26 @@ class WebDavPublishConfig {
     this.lockStaleThreshold = const Duration(seconds: 120),
     List<Duration>? moveRetryBackoff,
     this.recoveryPointsToKeep = 2,
-  })  : _now = now,
-        _delay = delay,
-        moveRetryBackoff =
-            moveRetryBackoff ?? const [Duration(seconds: 15), Duration(seconds: 30), Duration(seconds: 60)];
+    this.releaseReadRetries = 3,
+    List<Duration>? releaseReadBackoff,
+  }) : _now = now,
+       _delay = delay,
+       moveRetryBackoff =
+           moveRetryBackoff ??
+           const [
+             Duration(seconds: 15),
+             Duration(seconds: 30),
+             Duration(seconds: 60),
+           ],
+       // [my新增 20261206] 释放锁读重试（12-02 事故：读锁 503 被判"锁
+       // 不是我的"不删 → 泄漏）。等待走 [delay]（测试注入空操作）。
+       releaseReadBackoff =
+           releaseReadBackoff ??
+           const [
+             Duration(seconds: 1),
+             Duration(seconds: 2),
+             Duration(seconds: 4),
+           ];
 
   final String Function() newTxId;
   final DateTime Function()? _now;
@@ -118,6 +142,14 @@ class WebDavPublishConfig {
 
   /// 每设备保留的恢复点份数（发布成功且目标校验通过后清理第 3 份起）。
   final int recoveryPointsToKeep;
+
+  /// [my新增 20261206] 释放锁时读锁失败/异常状态的重试次数（首次读取
+  /// 之外）。重试耗尽仍失败 → 保留登记，待下次发布/启动时清理。
+  final int releaseReadRetries;
+
+  /// [my新增 20261206] 释放锁读重试的退避序列（与 [releaseReadRetries]
+  /// 对齐；超长时取最后一档）。
+  final List<Duration> releaseReadBackoff;
 
   DateTime now() => _now?.call() ?? DateTime.now();
   Future<void> delay(Duration d) => _delay?.call(d) ?? Future<void>.delayed(d);
@@ -136,21 +168,33 @@ Map<String, dynamic> _lockClaim({
   required String txId,
   required int createdAt,
   required String target,
-}) =>
-    {
-      'holder': holder,
-      'txId': txId,
-      'createdAt': createdAt,
-      'target': target,
-    };
+}) => {
+  'holder': holder,
+  'txId': txId,
+  'createdAt': createdAt,
+  'target': target,
+};
 
 class WebDavRemoteFileCommitter {
   const WebDavRemoteFileCommitter();
 
+  /// [my新增 20261206] 本进程在途发布事务号集合。登记记录里的 txId 不在
+  /// 此集合 ⇒ 该事务已结束或进程已死 ⇒ 其登记的锁可安全删除（安全前提：
+  /// 同一数据目录仅一个进程，见 §4.4）。static 保证跨实例（const 构造）
+  /// 一致。
+  static final Set<String> _inFlightTxIds = <String>{};
+
   /// 按安全序列把本地文件发布为远端目标（覆盖语义）。
   ///
   /// [deviceId] 为调用方解析出的每设备稳定标识（8 位 hex，不含点）；
-  /// [scratchDirectory] 用于回读校验的临时落盘（调用方负责创建与清理）。
+  /// [scratchDirectory] 用于回读校验的临时落盘（调用方负责创建与清理）；
+  /// [lockRegistry] 为发布锁登记表（可选，默认空实现——行为与未接入
+  /// 登记表前一致）。
+  ///
+  /// [my修复 20261206] 锁泄漏自愈：写前登记（记录先于锁存在）→ 抢锁
+  /// 失败时删除自己的暂存声明 → 释放阶段读失败按状态重试、耗尽保留登记
+  /// → 抢锁遇"本机登记且不在途"的遗留锁自动清理后重抢（未登记的锁仍
+  /// 维持 F1b 人工确认语义，绝不自动删除）。
   Future<void> publishFile({
     required String sourceFilePath,
     required String destinationPath,
@@ -158,7 +202,9 @@ class WebDavRemoteFileCommitter {
     required Directory scratchDirectory,
     required String deviceId,
     required WebDavPublishConfig config,
+    WebDavLockRegistry? lockRegistry,
   }) async {
+    final registry = lockRegistry ?? const WebDavNoopLockRegistry();
     final txId = config.newTxId();
     final parentPath = _parentOf(destinationPath);
     final lockPath = '$destinationPath.lock';
@@ -167,230 +213,489 @@ class WebDavRemoteFileCommitter {
     final prevPrefix = '$destinationPath.prev.$deviceId.';
     final tempPath = '$tempPrefix$txId';
 
-    // ---- 0. 获取锁（COPY 竞争 test-and-set）----
-    await _writeLockClaim(
-        stagingPath, deviceId, txId, destinationPath, scratchDirectory, ops);
-    final copyStatus = await ops.copyNoOverwrite(stagingPath, lockPath);
-    if (copyStatus != 201 && copyStatus != 204) {
-      // [my修复 F1b 20261128] 锁冲突统一安全语义（审查修正）：删除
-      // isOwnStale 自动删锁重竞争分支。同设备多实例共享同一持久化
-      // deviceId——另一活实例正持锁时自动删锁 = 双获竞争；发布阻塞超
-      // 阈值后恢复的旧进程所依赖的锁也会被新进程拆除（其阶段校验失去
-      // 协调依据）。现统一，对任意持有者：
-      // - 超阈值 → lockStale 疑似失效，不自动删除；必须确认旧发布进程
-      //   已停止后人工/受控清理，再重走发布；
-      // - 未超阈值 → lockConflict 活跃冲突（含同设备另一实例情形）。
-      // 两种情况都保留 claim 证据（staging 不删）并中止发布。
-      final holder = await _readLockClaim(lockPath, ops);
-      final holderId = holder?['holder']?.toString();
-      final createdAt = (holder?['createdAt'] as num?)?.toInt();
-      final isStale = createdAt != null &&
-          DateTime.now()
-              .isAfter(DateTime.fromMillisecondsSinceEpoch(createdAt * 1000)
-                  .add(config.lockStaleThreshold));
-      if (isStale) {
-        throw WebDavPublishException(
-          WebDavPublishFailureKind.lockStale,
-          '发布锁疑似失效（持有者 ${holderId ?? '未知'}，超 '
-          '${config.lockStaleThreshold.inSeconds}s——按设计不自动回收，'
-          '确认旧发布进程已停止后人工清理该锁，再重试发布）',
-          details: {
-            'lock': lockPath,
-            'holder': holderId,
-            'holderTxId': holder?['txId'],
-            'createdAt': createdAt,
-            'myClaim': stagingPath,
-          },
-        );
-      }
-      // 保留 claim 证据（staging 不删），报告锁冲突。
-      throw WebDavPublishException(
-        WebDavPublishFailureKind.lockConflict,
-        holderId == deviceId
-            ? '发布锁被本设备另一实例持有（同 deviceId）；若确认当前无其他'
-                '实例在发布，请人工清理该锁后重试'
-            : '发布锁被其他设备/实例持有（COPY 竞争失败 status=$copyStatus）',
-        details: {
-          'lock': lockPath,
-          'holder': holder?['holder'],
-          'holderTxId': holder?['txId'],
-          'createdAt': holder?['createdAt'],
-          'myClaim': stagingPath,
-        },
+    _inFlightTxIds.add(txId);
+    // [my新增 20261206] 写前登记（先于锁声明上传）：进程在任何时刻被杀
+    // 都不会出现"有锁无记录"。登记失败不阻断发布——降级为修复前现状
+    // （泄漏锁退回人工清理），记 WARNING。
+    try {
+      await registry.add(
+        WebDavLockRecord(
+          lockPath: lockPath,
+          txId: txId,
+          target: destinationPath,
+          createdAt: config.now().millisecondsSinceEpoch ~/ 1000,
+        ),
       );
-    }
-    if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
-      throw WebDavPublishException(
-        WebDavPublishFailureKind.lockConflict,
-        '锁回读校验失败（被第三方覆盖或内容不符）',
-        details: {'lock': lockPath, 'txId': txId},
-      );
-    }
-
-    var lockHeld = true;
-    Future<void> releaseLock() async {
-      if (!lockHeld) return;
-      lockHeld = false;
-      // 释放前确认锁仍归我，防止误删他人锁。
-      if (await _verifyLockIsOurs(lockPath, txId, ops)) {
-        try {
-          await ops.delete(lockPath);
-        } catch (_) {}
-      }
+    } catch (e) {
+      KazumiLogger().w('WebDavPublish: 发布锁登记写入失败（本次若泄漏将退回人工清理）', error: e);
     }
 
     try {
-      // 中断恢复：上一次进程在"删除目标后"中断 → 目标缺失但 temp+prev 完整。
-      await _restoreTargetFromRecoveryIfNeeded(
+      // ---- 0. 获取锁（COPY 竞争 test-and-set）----
+      await _writeLockClaim(
+        stagingPath,
+        deviceId,
+        txId,
+        destinationPath,
+        scratchDirectory,
+        ops,
+      );
+      await _acquireLockOrCleanup(
+        ops: ops,
+        config: config,
+        registry: registry,
+        deviceId: deviceId,
+        txId: txId,
         destinationPath: destinationPath,
-        parentPath: parentPath,
-        ops: ops,
+        lockPath: lockPath,
+        stagingPath: stagingPath,
       );
-
-      // ---- 1+2. 临时件上传 + 回读校验（旧残留一致可复用）----
-      final uploaded = await _uploadAndVerifyTemp(
-        sourceFilePath: sourceFilePath,
-        tempPath: tempPath,
-        tempPrefix: tempPrefix,
-        scratchDirectory: scratchDirectory,
-        ops: ops,
-      );
-      if (!uploaded) {
-        throw const WebDavPublishException(
-          WebDavPublishFailureKind.tempVerifyFailed,
-          '临时件回读校验失败（中断残留或上传不完整）',
-        );
-      }
-
-      // ---- 3+4. 恢复点 + 内容代际比对 ----
-      final destBytes = await _tryGetBytes(destinationPath, ops);
-      if (destBytes != null) {
-        final prevSeq = await _nextRecoveryPointSeq(prevPrefix, parentPath, ops);
-        final prevPath = '$prevPrefix${_formatSeq(prevSeq)}';
-        final copyPrevStatus = await ops.copyNoOverwrite(destinationPath, prevPath);
-        if (copyPrevStatus != 201 && copyPrevStatus != 204) {
-          // 目标完好，只是恢复点建立失败 → 中止（安全侧）。
-          throw WebDavPublishException(
-            WebDavPublishFailureKind.moveFailed,
-            '恢复点建立失败（COPY status=$copyPrevStatus），目标未动',
-            details: {'prev': prevPath},
-          );
-        }
-        final prevBytes = await _tryGetBytes(prevPath, ops);
-        if (prevBytes == null || !_bytesEqual(prevBytes, destBytes)) {
-          // 恢复点与目标不一致（COPY 半途/服务端异常）→ 删恢复点、中止。
-          try {
-            await ops.delete(prevPath);
-          } catch (_) {}
-          throw WebDavPublishException(
-            WebDavPublishFailureKind.moveFailed,
-            '恢复点回读校验失败，目标未动',
-            details: {'prev': prevPath},
-          );
-        }
-        if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
-          throw const WebDavPublishException(
-            WebDavPublishFailureKind.lockConflict,
-            '恢复点创建后发现锁被抢，中止发布',
-          );
-        }
-        // 代际比对：恢复点建立后再 GET 目标，与恢复点内容比对。
-        final destNow = await _tryGetBytes(destinationPath, ops);
-        if (destNow == null || !_bytesEqual(destNow, destBytes)) {
-          // 并发发布检测：有其他设备刚发布了新版本 → 放弃覆盖（不删目标），
-          // 保留 temp/.prev，由调用方重新合并后重走。
-          throw const WebDavPublishException(
-            WebDavPublishFailureKind.generationConflict,
-            '内容代际比对不一致：检测到并发发布，放弃本次覆盖（目标完好）',
-          );
-        }
-      }
-
       if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
-        throw const WebDavPublishException(
+        throw WebDavPublishException(
           WebDavPublishFailureKind.lockConflict,
-          '删除目标前发现锁被抢，中止发布',
+          '锁回读校验失败（被第三方覆盖或内容不符）',
+          details: {'lock': lockPath, 'txId': txId},
         );
       }
 
-      // ---- 5. DELETE 目标 ----
-      try {
-        await ops.delete(destinationPath);
-      } catch (_) {
-        if (await _tryGetBytes(destinationPath, ops) != null) rethrow;
-      }
-
-      // ---- 6. MOVE 临时件 → 目标（退避重试）----
-      var moved = false;
-      WebDavPublishException? moveError;
-      for (final backoff in config.moveRetryBackoff) {
-        final moveStatus =
-            await ops.moveNoOverwrite(tempPath, destinationPath);
-        if (moveStatus == 201 || moveStatus == 204) {
-          moved = true;
-          break;
+      var lockHeld = true;
+      Future<void> releaseLock() async {
+        if (!lockHeld) return;
+        lockHeld = false;
+        // [my修复 20261206] 释放不再"读失败 = 锁不是我的"：读失败/异常
+        // 状态码按重试额度重试，仍失败则保留登记待下次清理；全程绝不
+        // 向外抛（不影响发布结果）。读取次数精确可控（测试计数断言），
+        // 需要状态码，故直接用 ops.getBytes（_readLockClaim 把非 200 都
+        // 压成 null，分不清 404 和 503）。
+        try {
+          var settled = false;
+          for (
+            var attempt = 0;
+            attempt <= config.releaseReadRetries;
+            attempt++
+          ) {
+            WebDavGetResult read;
+            try {
+              read = await ops.getBytes(lockPath);
+            } catch (_) {
+              read = const WebDavGetResult(0, null); // 网络层故障按"其他"处理
+            }
+            if (read.statusCode == 200) {
+              final claim = _parseLockClaimBytes(read.bytes);
+              final holderTxId = claim?['txId']?.toString();
+              if (claim != null && holderTxId == txId) {
+                var deleted = false;
+                try {
+                  await ops.delete(lockPath);
+                  deleted = true;
+                } catch (_) {}
+                if (deleted) {
+                  try {
+                    await registry.remove(lockPath, txId);
+                  } catch (_) {}
+                }
+                // DELETE 失败 → 保留登记，结束（下次启动/发布时再删）。
+                settled = true;
+                break;
+              }
+              if (claim != null) {
+                // 200 但锁是别人的：绝不删除；移除本次记录（锁非本事务持有）。
+                try {
+                  await registry.remove(lockPath, txId);
+                } catch (_) {}
+                settled = true;
+                break;
+              }
+              // 200 但内容不可解析 → 当作"其他状态"走重试。
+            } else if (read.statusCode == 404) {
+              // 锁已不存在：移除本次记录，不重试。
+              try {
+                await registry.remove(lockPath, txId);
+              } catch (_) {}
+              settled = true;
+              break;
+            }
+            if (attempt < config.releaseReadRetries) {
+              final backoff =
+                  config.releaseReadBackoff[attempt.clamp(
+                    0,
+                    config.releaseReadBackoff.length - 1,
+                  )];
+              await config.delay(backoff);
+            }
+          }
+          if (!settled) {
+            KazumiLogger().w('WebDavPublish: 发布锁释放失败，已登记待清理（lock=$lockPath）');
+          }
+        } catch (_) {
+          // 释放的任何意外都不影响发布结果。
         }
-        moveError = WebDavPublishException(
-          WebDavPublishFailureKind.moveFailed,
-          'MOVE 临时件失败 status=$moveStatus（保留 temp+prev，禁止 PUT 目标兜底）',
-          details: {'temp': tempPath, 'attemptBackoff': backoff.toString()},
+      }
+
+      try {
+        // 中断恢复：上一次进程在"删除目标后"中断 → 目标缺失但 temp+prev 完整。
+        await _restoreTargetFromRecoveryIfNeeded(
+          destinationPath: destinationPath,
+          parentPath: parentPath,
+          ops: ops,
         );
-        await config.delay(backoff);
+
+        // ---- 1+2. 临时件上传 + 回读校验（旧残留一致可复用）----
+        final uploaded = await _uploadAndVerifyTemp(
+          sourceFilePath: sourceFilePath,
+          tempPath: tempPath,
+          tempPrefix: tempPrefix,
+          scratchDirectory: scratchDirectory,
+          ops: ops,
+        );
+        if (!uploaded) {
+          throw const WebDavPublishException(
+            WebDavPublishFailureKind.tempVerifyFailed,
+            '临时件回读校验失败（中断残留或上传不完整）',
+          );
+        }
+
+        // ---- 3+4. 恢复点 + 内容代际比对 ----
+        final destBytes = await _tryGetBytes(destinationPath, ops);
+        if (destBytes != null) {
+          final prevSeq = await _nextRecoveryPointSeq(
+            prevPrefix,
+            parentPath,
+            ops,
+          );
+          final prevPath = '$prevPrefix${_formatSeq(prevSeq)}';
+          final copyPrevStatus = await ops.copyNoOverwrite(
+            destinationPath,
+            prevPath,
+          );
+          if (copyPrevStatus != 201 && copyPrevStatus != 204) {
+            // 目标完好，只是恢复点建立失败 → 中止（安全侧）。
+            throw WebDavPublishException(
+              WebDavPublishFailureKind.moveFailed,
+              '恢复点建立失败（COPY status=$copyPrevStatus），目标未动',
+              details: {'prev': prevPath},
+            );
+          }
+          final prevBytes = await _tryGetBytes(prevPath, ops);
+          if (prevBytes == null || !_bytesEqual(prevBytes, destBytes)) {
+            // 恢复点与目标不一致（COPY 半途/服务端异常）→ 删恢复点、中止。
+            try {
+              await ops.delete(prevPath);
+            } catch (_) {}
+            throw WebDavPublishException(
+              WebDavPublishFailureKind.moveFailed,
+              '恢复点回读校验失败，目标未动',
+              details: {'prev': prevPath},
+            );
+          }
+          if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
+            throw const WebDavPublishException(
+              WebDavPublishFailureKind.lockConflict,
+              '恢复点创建后发现锁被抢，中止发布',
+            );
+          }
+          // 代际比对：恢复点建立后再 GET 目标，与恢复点内容比对。
+          final destNow = await _tryGetBytes(destinationPath, ops);
+          if (destNow == null || !_bytesEqual(destNow, destBytes)) {
+            // 并发发布检测：有其他设备刚发布了新版本 → 放弃覆盖（不删目标），
+            // 保留 temp/.prev，由调用方重新合并后重走。
+            throw const WebDavPublishException(
+              WebDavPublishFailureKind.generationConflict,
+              '内容代际比对不一致：检测到并发发布，放弃本次覆盖（目标完好）',
+            );
+          }
+        }
+
         if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
           throw const WebDavPublishException(
             WebDavPublishFailureKind.lockConflict,
-            'MOVE 重试期间锁被抢，中止发布',
+            '删除目标前发现锁被抢，中止发布',
           );
         }
-      }
-      if (!moved) {
-        throw moveError ??
-            const WebDavPublishException(
-              WebDavPublishFailureKind.moveFailed,
-              'MOVE 临时件失败（重试耗尽）',
+
+        // ---- 5. DELETE 目标 ----
+        try {
+          await ops.delete(destinationPath);
+        } catch (_) {
+          if (await _tryGetBytes(destinationPath, ops) != null) rethrow;
+        }
+
+        // ---- 6. MOVE 临时件 → 目标（退避重试）----
+        var moved = false;
+        WebDavPublishException? moveError;
+        for (final backoff in config.moveRetryBackoff) {
+          final moveStatus = await ops.moveNoOverwrite(
+            tempPath,
+            destinationPath,
+          );
+          if (moveStatus == 201 || moveStatus == 204) {
+            moved = true;
+            break;
+          }
+          moveError = WebDavPublishException(
+            WebDavPublishFailureKind.moveFailed,
+            'MOVE 临时件失败 status=$moveStatus（保留 temp+prev，禁止 PUT 目标兜底）',
+            details: {'temp': tempPath, 'attemptBackoff': backoff.toString()},
+          );
+          await config.delay(backoff);
+          if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
+            throw const WebDavPublishException(
+              WebDavPublishFailureKind.lockConflict,
+              'MOVE 重试期间锁被抢，中止发布',
             );
-      }
+          }
+        }
+        if (!moved) {
+          throw moveError ??
+              const WebDavPublishException(
+                WebDavPublishFailureKind.moveFailed,
+                'MOVE 临时件失败（重试耗尽）',
+              );
+        }
 
-      // ---- 7. 目标校验 ----
-      final finalBytes = await _tryGetBytes(destinationPath, ops);
-      final localBytes = await File(sourceFilePath).readAsBytes();
-      if (finalBytes == null || !_bytesEqual(finalBytes, localBytes)) {
-        // [my修复 F1b] 重建含 DELETE（恢复点覆盖语义）——执行前必须确认
-        // 锁仍归我；锁被抢时不触碰目标（可能是抢锁方正在写的内容），
-        // temp 保留可人工恢复。
-        final lockStillOurs = await _verifyLockIsOurs(lockPath, txId, ops);
-        var restored = false;
-        if (lockStillOurs) {
-          restored = await _restoreNewestRecoveryPoint(
-            destinationPath: destinationPath,
-            parentPath: parentPath,
-            ops: ops,
+        // ---- 7. 目标校验 ----
+        final finalBytes = await _tryGetBytes(destinationPath, ops);
+        final localBytes = await File(sourceFilePath).readAsBytes();
+        if (finalBytes == null || !_bytesEqual(finalBytes, localBytes)) {
+          // [my修复 F1b] 重建含 DELETE（恢复点覆盖语义）——执行前必须确认
+          // 锁仍归我；锁被抢时不触碰目标（可能是抢锁方正在写的内容），
+          // temp 保留可人工恢复。
+          final lockStillOurs = await _verifyLockIsOurs(lockPath, txId, ops);
+          var restored = false;
+          if (lockStillOurs) {
+            restored = await _restoreNewestRecoveryPoint(
+              destinationPath: destinationPath,
+              parentPath: parentPath,
+              ops: ops,
+            );
+          }
+          throw WebDavPublishException(
+            WebDavPublishFailureKind.verifyFailedRestored,
+            !lockStillOurs
+                ? '目标校验失败且锁已非我方持有——不触碰目标（避免干扰持锁方），'
+                      '临时件保留可人工恢复'
+                : restored
+                ? '目标校验失败，已从恢复点重建旧版'
+                : '目标校验失败且无可用恢复点（目标保持缺失，临时件保留可人工恢复）',
+            details: {'temp': tempPath, 'lockStillOurs': lockStillOurs},
           );
         }
-        throw WebDavPublishException(
-          WebDavPublishFailureKind.verifyFailedRestored,
-          !lockStillOurs
-              ? '目标校验失败且锁已非我方持有——不触碰目标（避免干扰持锁方），'
-                  '临时件保留可人工恢复'
-              : restored
-                  ? '目标校验失败，已从恢复点重建旧版'
-                  : '目标校验失败且无可用恢复点（目标保持缺失，临时件保留可人工恢复）',
-          details: {'temp': tempPath, 'lockStillOurs': lockStillOurs},
-        );
-      }
 
-      // ---- 成功：清理旧恢复点（保留最新 N 份/设备）+ 自己的残留临时件/声明 ----
-      await _cleanupOwnArtifacts(
-        destinationPath: destinationPath,
-        parentPath: parentPath,
-        tempPrefix: tempPrefix,
-        prevPrefix: prevPrefix,
-        stagingPrefix: '$destinationPath.lock.staging.$deviceId.',
-        keepPrev: config.recoveryPointsToKeep,
-        ops: ops,
-      );
+        // ---- 成功：清理旧恢复点（保留最新 N 份/设备）+ 自己的残留临时件/声明 ----
+        await _cleanupOwnArtifacts(
+          destinationPath: destinationPath,
+          parentPath: parentPath,
+          tempPrefix: tempPrefix,
+          prevPrefix: prevPrefix,
+          stagingPrefix: '$destinationPath.lock.staging.$deviceId.',
+          keepPrev: config.recoveryPointsToKeep,
+          ops: ops,
+        );
+      } finally {
+        await releaseLock();
+      }
     } finally {
-      await releaseLock();
+      // [my新增 20261206] 事务收尾：无论成败，txId 移出在途集合（此后
+      // 其登记记录即视为"事务已结束"，锁可被自愈清理）。
+      _inFlightTxIds.remove(txId);
+    }
+  }
+
+  /// [my新增 20261206] 抢锁流程（替换旧"COPY 一次 + 失败即抛"）：
+  /// COPY 未成功时回读锁，按锁内容与登记表裁决：
+  /// - 锁内 txId == 本次 → COPY 实际成功（服务端已复制，仅状态码异常）；
+  /// - 首次尝试且登记表命中 (lock, 锁内 txId) 且该 txId 不在途 → 本机
+  ///   既往事务泄漏的锁，删除后重抢一次（F1b 的"未登记不自动删"不变）；
+  /// - 404 且首次 → 锁刚被释放，重抢一次；
+  /// - 其余 → 未登记/他人锁，维持现状退出。
+  /// 未获锁时：删除自己的暂存声明（文件名含本机 deviceId 与本次 txId，
+  /// 只有本进程可能创建）、移除本次登记，再按持有者信息抛出 lockStale /
+  /// lockConflict（读不到持有者时按 lockConflict，文案注明无法读取）。
+  /// 读锁过程抛异常（网络层故障）→ 同样清理后把该异常原样抛出。
+  Future<void> _acquireLockOrCleanup({
+    required WebDavPublishOps ops,
+    required WebDavPublishConfig config,
+    required WebDavLockRegistry registry,
+    required String deviceId,
+    required String txId,
+    required String destinationPath,
+    required String lockPath,
+    required String stagingPath,
+  }) async {
+    Map<String, dynamic>? holderClaim;
+    var copyStatus = 0;
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      copyStatus = await ops.copyNoOverwrite(stagingPath, lockPath);
+      if (copyStatus == 201 || copyStatus == 204) {
+        return; // 获锁
+      }
+      // COPY 未成功 → 回读锁（原始状态码，区分 404/503）。
+      WebDavGetResult read;
+      try {
+        read = await ops.getBytes(lockPath);
+      } catch (_) {
+        // 网络层故障：清理后把该异常原样抛出。
+        await _cleanupAbortedAcquisition(
+          lockPath,
+          txId,
+          stagingPath,
+          registry,
+          ops,
+        );
+        rethrow;
+      }
+      if (read.statusCode == 200) {
+        holderClaim = _parseLockClaimBytes(read.bytes);
+        final holderTxId = holderClaim?['txId']?.toString();
+        if (holderTxId == txId) {
+          return; // COPY 歧义：实际已成功
+        }
+        var registered = false;
+        if (holderTxId != null) {
+          try {
+            registered = (await registry.load()).any(
+              (record) =>
+                  record.lockPath == lockPath && record.txId == holderTxId,
+            );
+          } catch (_) {
+            registered = false; // 登记读不到 = 视为未登记（安全侧）
+          }
+        }
+        if (attempt == 1 &&
+            registered &&
+            holderTxId != null &&
+            !_inFlightTxIds.contains(holderTxId)) {
+          // 本机既往事务泄漏的锁：txId 已不在途 = 事务已结束或进程已死。
+          try {
+            await ops.delete(lockPath);
+          } catch (_) {
+            break; // 删不掉 → 不重抢（下次发布/启动清理再试）
+          }
+          try {
+            await registry.remove(lockPath, holderTxId);
+          } catch (_) {}
+          KazumiLogger().w('WebDavPublish: 已自动清理本机遗留锁（lock=$lockPath，登记事务已结束）');
+          continue; // 重抢一次
+        }
+        break; // 未登记的锁：维持现状（F1b 人工确认语义）
+      } else if (read.statusCode == 404 && attempt == 1) {
+        continue; // 锁刚被别人释放，重抢一次
+      } else {
+        break;
+      }
+    }
+    // 未获锁：清理自己的暂存与登记，按持有者信息抛出。
+    await _cleanupAbortedAcquisition(
+      lockPath,
+      txId,
+      stagingPath,
+      registry,
+      ops,
+    );
+    final holderId = holderClaim?['holder']?.toString();
+    final createdAt = (holderClaim?['createdAt'] as num?)?.toInt();
+    final isStale =
+        createdAt != null &&
+        DateTime.now().isAfter(
+          DateTime.fromMillisecondsSinceEpoch(
+            createdAt * 1000,
+          ).add(config.lockStaleThreshold),
+        );
+    if (isStale) {
+      throw WebDavPublishException(
+        WebDavPublishFailureKind.lockStale,
+        '发布锁疑似失效（持有者 ${holderId ?? '未知'}，超 '
+        '${config.lockStaleThreshold.inSeconds}s——按设计不自动回收，'
+        '确认旧发布进程已停止后人工清理该锁，再重试发布）',
+        details: {
+          'lock': lockPath,
+          'holder': holderId,
+          'holderTxId': holderClaim?['txId'],
+          'createdAt': createdAt,
+        },
+      );
+    }
+    throw WebDavPublishException(
+      WebDavPublishFailureKind.lockConflict,
+      holderClaim == null
+          ? '发布锁被其他设备/实例持有，且无法读取持有者信息'
+                '（COPY 竞争失败 status=$copyStatus）'
+          : holderId == deviceId
+          ? '发布锁被本设备另一实例持有（同 deviceId）；若确认当前无其他'
+                '实例在发布，请人工清理该锁后重试'
+          : '发布锁被其他设备/实例持有（COPY 竞争失败 status=$copyStatus）',
+      details: {
+        'lock': lockPath,
+        'holder': holderClaim?['holder'],
+        'holderTxId': holderClaim?['txId'],
+        'createdAt': holderClaim?['createdAt'],
+      },
+    );
+  }
+
+  /// [my新增 20261206] 抢锁失败后的清理：删除自己的暂存声明（失败忽略）、
+  /// 移除本次登记记录。在途集合由 publishFile 的 finally 统一移除。
+  Future<void> _cleanupAbortedAcquisition(
+    String lockPath,
+    String txId,
+    String stagingPath,
+    WebDavLockRegistry registry,
+    WebDavPublishOps ops,
+  ) async {
+    try {
+      await ops.delete(stagingPath);
+    } catch (_) {}
+    try {
+      await registry.remove(lockPath, txId);
+    } catch (_) {}
+  }
+
+  /// [my新增 20261206] 启动清理：对本机登记的遗留锁逐个核对锁内 txId 后
+  /// 处理（200 且一致 → 删锁删记录；200 不一致 → 锁是别人的不碰、删记录；
+  /// 404 → 删记录；其他状态/读抛异常 → 保留记录下次再试）。
+  /// 调用方须在发布串行队列内（此刻无本进程在途发布）；登记为空时零请求。
+  /// 本函数不向外抛（清理失败不影响初始化）。
+  Future<void> cleanupRegisteredLocks(
+    WebDavPublishOps ops,
+    WebDavLockRegistry registry,
+  ) async {
+    List<WebDavLockRecord> records;
+    try {
+      records = await registry.load();
+    } catch (e) {
+      KazumiLogger().w('WebDavPublish: 启动清理读登记表失败，跳过', error: e);
+      return;
+    }
+    for (final record in records) {
+      WebDavGetResult read;
+      try {
+        read = await ops.getBytes(record.lockPath);
+      } catch (_) {
+        continue; // 保留记录，下次再试
+      }
+      if (read.statusCode == 200) {
+        final claim = _parseLockClaimBytes(read.bytes);
+        final holderTxId = claim?['txId']?.toString();
+        if (claim != null && holderTxId == record.txId) {
+          try {
+            await ops.delete(record.lockPath);
+            await registry.remove(record.lockPath, record.txId);
+          } catch (_) {
+            // 删除/移除失败 → 保留记录下次再试
+          }
+        } else if (claim != null) {
+          // 锁是别人的（txId 对不上）→ 不碰，记录已无意义，移除。
+          try {
+            await registry.remove(record.lockPath, record.txId);
+          } catch (_) {}
+        }
+        // 200 但内容不可解析 → 保守保留记录，下次再试。
+      } else if (read.statusCode == 404) {
+        try {
+          await registry.remove(record.lockPath, record.txId);
+        } catch (_) {}
+      }
+      // 其他状态码 → 保留记录，下次再试。
     }
   }
 
@@ -403,14 +708,18 @@ class WebDavRemoteFileCommitter {
     WebDavPublishOps ops,
   ) async {
     final scratch = await scratchDirectory.createTemp('claim-');
-    final claimFile = File('${scratch.path}${Platform.pathSeparator}claim.json');
+    final claimFile = File(
+      '${scratch.path}${Platform.pathSeparator}claim.json',
+    );
     await claimFile.writeAsString(
-      jsonEncode(_lockClaim(
-        holder: deviceId,
-        txId: txId,
-        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        target: _nameOf(destinationPath),
-      )),
+      jsonEncode(
+        _lockClaim(
+          holder: deviceId,
+          txId: txId,
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          target: _nameOf(destinationPath),
+        ),
+      ),
       flush: true,
     );
     final status = await ops.putFromFile(claimFile.path, stagingPath);
@@ -440,6 +749,13 @@ class WebDavRemoteFileCommitter {
     WebDavPublishOps ops,
   ) async {
     final bytes = await _tryGetBytes(lockPath, ops);
+    return _parseLockClaimBytes(bytes);
+  }
+
+  /// [my新增 20261206] 解析锁声明内容（不可解析 → null）。与状态码判断
+  /// 分离：抢锁/释放/启动清理需要区分 404 与 503，直接用 ops.getBytes 的
+  /// 状态码，不能走 _readLockClaim（它把所有非 200 压成 null）。
+  Map<String, dynamic>? _parseLockClaimBytes(List<int>? bytes) {
     if (bytes == null) return null;
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
@@ -523,8 +839,7 @@ class WebDavRemoteFileCommitter {
       ops: ops,
     );
     if (restored) {
-      KazumiLogger().i(
-          'WebDavPublish: 检测到目标缺失（上次发布中断），已从恢复点重建旧版');
+      KazumiLogger().i('WebDavPublish: 检测到目标缺失（上次发布中断），已从恢复点重建旧版');
     }
   }
 
@@ -676,9 +991,7 @@ class WebDavRemoteFileReader {
         tryDecode,
       );
       if (recovered != null) {
-        KazumiLogger().w(
-          'WebDavPublish: 目标缺失/损坏，已从恢复点回退读取 ${candidate.name}',
-        );
+        KazumiLogger().w('WebDavPublish: 目标缺失/损坏，已从恢复点回退读取 ${candidate.name}');
         return recovered;
       }
     }
@@ -721,15 +1034,17 @@ _PrevCandidate? _parsePrevName(String name, String destName) {
 }
 
 String _parentOf(String path) {
-  final normalized =
-      path.endsWith('/') && path.length > 1 ? path.substring(0, path.length - 1) : path;
+  final normalized = path.endsWith('/') && path.length > 1
+      ? path.substring(0, path.length - 1)
+      : path;
   final index = normalized.lastIndexOf('/');
   return index <= 0 ? '/' : normalized.substring(0, index);
 }
 
 String _nameOf(String path) {
-  final normalized =
-      path.endsWith('/') && path.length > 1 ? path.substring(0, path.length - 1) : path;
+  final normalized = path.endsWith('/') && path.length > 1
+      ? path.substring(0, path.length - 1)
+      : path;
   final index = normalized.lastIndexOf('/');
   return index < 0 ? normalized : normalized.substring(index + 1);
 }

@@ -14,10 +14,30 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_change_module.dart';
 import 'package:kazumi/modules/collect/collect_repair.dart';
+import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/services/sync/history_sync_service.dart';
+import 'package:kazumi/services/sync/webdav_lock_registry.dart';
 import 'package:kazumi/services/sync/webdav_remote_file_commit.dart';
 import 'package:kazumi/utils/async_serial_queue.dart';
 import 'package:kazumi/utils/async_single_flight.dart';
+
+/// [my新增 20261206] 最近一次发布失败记录（任何失败类型都记），供设置页
+/// "最近同步状态"只读展示；该目标发布成功后清除。
+class WebDavPublishFailureRecord {
+  const WebDavPublishFailureRecord({
+    required this.targetPath,
+    required this.reason,
+    required this.time,
+    this.holderDeviceId,
+  });
+
+  final String targetPath;
+  final String reason;
+  final DateTime time;
+
+  /// 锁类失败的持有者 deviceId（取自异常 details['holder']，可能为空）。
+  final String? holderDeviceId;
+}
 
 /// [my修复 F1 20261128] 生产 WebDavPublishOps：基于 webdav_client 原始请求
 /// 拿精确 HTTP 状态码（规避包内 wdCopyMove 把 409 当"父目录缺失"无限重试的
@@ -147,6 +167,34 @@ class WebDav {
   @visibleForTesting
   WebDavPublishOps? publishOpsOverride;
 
+  /// [my新增 20261206] client 注入点（单测用：_init 需 ping 通过才会走到
+  /// 启动清理；配合 publishOpsOverride 实现零网络初始化测试）。
+  @visibleForTesting
+  webdav.Client? clientOverride;
+
+  /// [my新增 20261206] 目标路径 → 最近一次发布失败（设置页只读展示）。
+  final Map<String, WebDavPublishFailureRecord> lastPublishFailures = {};
+
+  /// [my新增 20261206] 锁类失败连续计数（按目标路径，发布成功清零）。
+  final Map<String, int> _lockFailureStreaks = {};
+
+  /// [my新增 20261206] 本次运行已弹过"连续锁失败"提示的目标（每目标一次）。
+  final Set<String> _lockToastShown = {};
+
+  /// [my新增 20261206] 发布锁登记表（本机文件 pendingLocks.json，永不同步、
+  /// 不含凭据）。懒创建（webDavLocalTempDirectory 在 _init 里才就绪）。
+  WebDavLockRegistry? _lockRegistry;
+
+  WebDavLockRegistry get _publishLockRegistry {
+    final existing = _lockRegistry;
+    if (existing != null) return existing;
+    final created = WebDavFileLockRegistry(File(
+      '${webDavLocalTempDirectory.path}${Platform.pathSeparator}pendingLocks.json',
+    ));
+    _lockRegistry = created;
+    return created;
+  }
+
   String? _cachedPublishDeviceId;
 
   bool get isHistorySyncing => _historySyncSingleFlight.isRunning;
@@ -167,12 +215,14 @@ class WebDav {
     if (webDavURL.isEmpty) {
       throw Exception('请先填写WebDAV URL');
     }
-    client = webdav.newClient(
-      webDavURL,
-      user: webDavUsername,
-      password: webDavPassword,
-      debug: false,
-    );
+    // [my新增 20261206] 测试可注入内存 client（生产恒为 null）。
+    client = clientOverride ??
+        webdav.newClient(
+          webDavURL,
+          user: webDavUsername,
+          password: webDavPassword,
+          debug: false,
+        );
     client.setHeaders({'accept-charset': 'utf-8'});
     client.c.options.contentType = 'application/octet-stream';
     // [my新增] 自建 WebDAV 服务器自签证书信任开关 (默认关; 仅自建
@@ -191,6 +241,17 @@ class WebDav {
       await client.ping();
       await _ensureRemoteDirectory(_syncRootPath);
       await _ensureLocalTempDirectory();
+      // [my新增 20261206] 启动清理：删除本机登记且事务已结束的遗留发布锁
+      // （12-02 泄漏锁阻塞发布 2.5 天的教训）。_init 在串行队列内执行，
+      // 此刻无本进程发布在途；清理失败不影响初始化；登记为空时零请求。
+      try {
+        await _remoteFileCommitter.cleanupRegisteredLocks(
+          _publishOps(),
+          _publishLockRegistry,
+        );
+      } catch (e) {
+        KazumiLogger().w('WebDav: 启动清理发布锁登记失败（跳过）', error: e);
+      }
       initialized = true;
       KazumiLogger().i('WebDav: webDav backup directory ready');
     } catch (e) {
@@ -927,6 +988,8 @@ class WebDav {
   /// 内容代际比对 → 删目标 → MOVE → 目标校验 → 清恢复点（每设备留 2 份）→
   /// 释放锁。中断可续（temp 复用 / prev 重建 / 目标缺失自动恢复旧版）。
   /// 旧版兼容：云端布局不变，新增的 .lock/.cache./.prev. 文件旧构建忽略。
+  /// [my新增 20261206] 接入发布锁登记表（与启动清理同一实例）；发布成败
+  /// 记入 lastPublishFailures / 连续锁失败计数（满 3 次 toast 一次）。
   Future<void> _publishRemoteFile({
     required String sourceFilePath,
     required String destinationPath,
@@ -940,11 +1003,75 @@ class WebDav {
         scratchDirectory: scratch,
         deviceId: await _publishDeviceId(),
         config: WebDavPublishConfig(newTxId: _newPublishTxId),
+        lockRegistry: _publishLockRegistry,
       );
+      // [my新增 20261206] 发布成功：清除该目标的失败状态与连续计数。
+      lastPublishFailures.remove(destinationPath);
+      _lockFailureStreaks.remove(destinationPath);
+    } catch (e) {
+      _recordPublishFailure(destinationPath, e);
+      rethrow;
     } finally {
       try {
         await scratch.delete(recursive: true);
       } catch (_) {}
+    }
+  }
+
+  /// [my新增 20261206] 目标路径 → 中文名（失败提示/设置页状态行用）：
+  /// plugins.json=插件、settings.json=设置、collectibles.tmp/collectchanges.tmp=
+  /// 收藏，其余按目标名。
+  static String publishTargetLabel(String destinationPath) {
+    final name = destinationPath.split('/').last;
+    switch (name) {
+      case 'plugins.json':
+        return '插件';
+      case 'settings.json':
+        return '设置';
+      case 'collectibles.tmp':
+      case 'collectchanges.tmp':
+        return '收藏';
+      default:
+        return name;
+    }
+  }
+
+  /// [my新增 20261206] 记录发布失败：任何失败类型都进 lastPublishFailures
+  /// （设置页展示）；只有锁类失败计入连续计数，满 3 次 toast 一次（每次
+  /// 运行每目标至多一次）。toast 包 try/catch——界面未就绪时不能影响发布
+  /// 流程（先例：external_playback_launcher.dart）。
+  void _recordPublishFailure(String destinationPath, Object e) {
+    String reason;
+    String? holder;
+    var isLockFailure = false;
+    if (e is WebDavPublishException) {
+      final holderValue = e.details == null ? null : e.details!['holder'];
+      holder = holderValue?.toString();
+      reason = '${e.kind.name}: ${e.message}';
+      isLockFailure = e.kind == WebDavPublishFailureKind.lockStale ||
+          e.kind == WebDavPublishFailureKind.lockConflict;
+    } else {
+      reason = e.toString();
+    }
+    lastPublishFailures[destinationPath] = WebDavPublishFailureRecord(
+      targetPath: destinationPath,
+      reason: reason,
+      time: DateTime.now(),
+      holderDeviceId: (holder == null || holder.isEmpty) ? null : holder,
+    );
+    if (isLockFailure) {
+      final streak = (_lockFailureStreaks[destinationPath] ?? 0) + 1;
+      _lockFailureStreaks[destinationPath] = streak;
+      if (streak >= 3 && !_lockToastShown.contains(destinationPath)) {
+        _lockToastShown.add(destinationPath);
+        try {
+          KazumiDialog.showToast(
+            message:
+                '${publishTargetLabel(destinationPath)}同步已连续失败：'
+                '云端发布锁被占用，请到 WebDAV 设置查看',
+          );
+        } catch (_) {}
+      }
     }
   }
 

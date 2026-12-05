@@ -48,62 +48,58 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
   }
 
   Future<void> _setEnabled(bool enabled) => _run(() async {
-        await WebDav().setEnabled(enabled);
-        _message = null;
-      });
+    await WebDav().setEnabled(enabled);
+    _message = null;
+  });
 
   Future<void> _syncHistory() => _run(() async {
-        final webDav = WebDav();
-        if (!webDav.initialized) {
-          await webDav.init();
-        } else if (!webDav.isHistorySyncing) {
-          await webDav.ping();
-        }
-        if (mounted) setState(() => _message = '正在同步观看记录…');
-        await webDav.syncHistory();
-        _message = '观看记录已同步';
-      });
+    final webDav = WebDav();
+    if (!webDav.initialized) {
+      await webDav.init();
+    } else if (!webDav.isHistorySyncing) {
+      await webDav.ping();
+    }
+    if (mounted) setState(() => _message = '正在同步观看记录…');
+    await webDav.syncHistory();
+    _message = '观看记录已同步';
+  });
 
   /// [my新增] 手动应用设置同步 (最近写入优先, 应用的键数屏显)。
   Future<void> _syncSettingsNow() => _run(() async {
-        if (mounted) setState(() => _message = '正在同步应用设置…');
-        final applied =
-            await AssetsSyncService.instance.syncSettingsNow();
-        _message = applied > 0
-            ? '应用设置已同步 (从云端应用 $applied 项)'
-            : '应用设置已同步 (云端无新增)';
-      });
+    if (mounted) setState(() => _message = '正在同步应用设置…');
+    final applied = await AssetsSyncService.instance.syncSettingsNow();
+    _message = applied > 0 ? '应用设置已同步 (从云端应用 $applied 项)' : '应用设置已同步 (云端无新增)';
+  });
 
   /// [my新增] 手动插件列表同步 (并集合并, 错误屏显) — 启动自动拉取之外的
   /// 即时通道; iOS 静默失败的可见化诊断入口。
   Future<void> _syncPlugins() => _run(() async {
-        final webDav = WebDav();
-        if (!webDav.initialized) {
-          await webDav.init();
-        } else if (!webDav.isPluginSyncEnabled) {
-          await webDav.ping();
+    final webDav = WebDav();
+    if (!webDav.initialized) {
+      await webDav.init();
+    } else if (!webDav.isPluginSyncEnabled) {
+      await webDav.ping();
+    }
+    if (mounted) setState(() => _message = '正在同步插件列表…');
+    final controller = inject<PluginsController>();
+    var imported = 0;
+    await webDav.syncPlugins(
+      merge: (remoteJson) async {
+        final localJson = controller.exportPluginsJson();
+        final merged = controller.mergePluginsJson(localJson, remoteJson);
+        imported = merged.imported;
+        if (merged.imported > 0) {
+          await controller.importPluginsJson(merged.json);
+          KazumiLogger().i(
+            'WebDAV: plugins manual sync imported ${merged.imported}',
+          );
         }
-        if (mounted) setState(() => _message = '正在同步插件列表…');
-        final controller = inject<PluginsController>();
-        var imported = 0;
-        await webDav.syncPlugins(
-          merge: (remoteJson) async {
-            final localJson = controller.exportPluginsJson();
-            final merged = controller.mergePluginsJson(localJson, remoteJson);
-            imported = merged.imported;
-            if (merged.imported > 0) {
-              await controller.importPluginsJson(merged.json);
-              KazumiLogger().i(
-                  'WebDAV: plugins manual sync imported ${merged.imported}');
-            }
-            return merged.json;
-          },
-          export: () => controller.exportPluginsJson(),
-        );
-        _message = imported > 0
-            ? '插件列表已同步 (新导入 $imported 个)'
-            : '插件列表已同步 (云端无新增)';
-      });
+        return merged.json;
+      },
+      export: () => controller.exportPluginsJson(),
+    );
+    _message = imported > 0 ? '插件列表已同步 (新导入 $imported 个)' : '插件列表已同步 (云端无新增)';
+  });
 
   Future<void> _configure() async {
     await context.pushNamed('/settings/webdav/editor');
@@ -116,10 +112,10 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
   }
 
   Future<void> _syncDanmakuShield() => _run(() async {
-        if (mounted) setState(() => _message = '正在同步弹幕屏蔽词…');
-        await widget.danmakuShieldSync.sync();
-        _message = '弹幕屏蔽词已同步';
-      });
+    if (mounted) setState(() => _message = '正在同步弹幕屏蔽词…');
+    await widget.danmakuShieldSync.sync();
+    _message = '弹幕屏蔽词已同步';
+  });
 
   /// [my新增] 修复旧版同步 bug 造成的分区错乱: 合并云端 → 迁回误记
   /// 为表番的源直连条目 → 以本地为准重建云端快照。
@@ -154,10 +150,28 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
       }
       if (mounted) setState(() => _message = '正在合并云端收藏…');
       final count = await webDav.repairCollectSectionsAndRebuildSnapshot();
-      _message = count > 0
-          ? '已迁回 $count 条并重建云快照'
-          : '未发现误迁移条目，云快照已按本地重建';
+      _message = count > 0 ? '已迁回 $count 条并重建云快照' : '未发现误迁移条目，云快照已按本地重建';
     });
+  }
+
+  /// [my新增 20261206] "最近同步状态"文案：记录每个目标最近一次发布失败
+  /// （任何失败类型都记），显示目标、原因、时间、持有者 deviceId 前 4 位；
+  /// 该目标发布成功后清除。全部正常时显示"正常"。只读展示，不加按钮。
+  String _publishStatusText() {
+    final failures = WebDav().lastPublishFailures;
+    if (failures.isEmpty) return '正常';
+    return failures.values
+        .map((failure) {
+          final label = WebDav.publishTargetLabel(failure.targetPath);
+          final time =
+              '${failure.time.hour.toString().padLeft(2, '0')}:${failure.time.minute.toString().padLeft(2, '0')}';
+          final holder = failure.holderDeviceId;
+          final holderText = (holder == null || holder.isEmpty)
+              ? ''
+              : '，持有者 ${holder.substring(0, holder.length.clamp(0, 4))}';
+          return '$label：${failure.reason}（$time$holderText）';
+        })
+        .join('\n');
   }
 
   @override
@@ -167,7 +181,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
     final collect = GStorage.getSetting(SettingsKeys.webDavEnableCollect);
     final shield = GStorage.getSetting(SettingsKeys.webDavEnableDanmakuShield);
     final pluginSync = GStorage.getSetting(SettingsKeys.webDavEnablePluginSync);
-    final settingsSync = GStorage.getSetting(SettingsKeys.webDavEnableSettingsSync);
+    final settingsSync = GStorage.getSetting(
+      SettingsKeys.webDavEnableSettingsSync,
+    );
     final url = GStorage.getSetting(SettingsKeys.webDavURL).trim();
     final configured = url.isNotEmpty;
     final host = Uri.tryParse(url)?.host;
@@ -189,9 +205,11 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                 SettingsTile(
                   leading: Icons.dns_rounded,
                   title: Text(configured ? '同步服务器' : '连接你的云盘'),
-                  description: Text(configured
-                      ? (host == null || host.isEmpty ? '已保存服务器地址' : host)
-                      : '需要支持 WebDAV 的云盘或服务器'),
+                  description: Text(
+                    configured
+                        ? (host == null || host.isEmpty ? '已保存服务器地址' : host)
+                        : '需要支持 WebDAV 的云盘或服务器',
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   enabled: !_busy,
                   onPressed: (_) => _configure(),
@@ -199,12 +217,25 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                 SettingsTile.switchTile(
                   leading: Icons.cloud_sync_rounded,
                   title: const Text('启用 WebDAV'),
-                  description: Text(configured
-                      ? (enabled ? '已开启，选择下方要同步的内容' : '开启后选择要同步的内容')
-                      : '请先配置服务器'),
+                  description: Text(
+                    configured
+                        ? (enabled ? '已开启，选择下方要同步的内容' : '开启后选择要同步的内容')
+                        : '请先配置服务器',
+                  ),
                   initialValue: enabled,
                   enabled: configured && !_busy,
                   onToggle: (value) => _setEnabled(value ?? !enabled),
+                ),
+                // [my新增 20261206] 最近发布失败状态（只读展示，无按钮；
+                // 全部正常时显示"正常"）。
+                SettingsTile(
+                  leading: Icons.info_outline_rounded,
+                  title: const Text('最近同步状态'),
+                  description: Text(
+                    _publishStatusText(),
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ],
             ),
@@ -220,7 +251,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   enabled: enabled && !_busy,
                   onToggle: (value) async {
                     await GStorage.putSetting(
-                        SettingsKeys.webDavEnableHistory, value ?? !history);
+                      SettingsKeys.webDavEnableHistory,
+                      value ?? !history,
+                    );
                     if (mounted) setState(() {});
                   },
                 ),
@@ -232,7 +265,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   enabled: enabled && !_busy,
                   onToggle: (value) async {
                     await GStorage.putSetting(
-                        SettingsKeys.webDavEnableCollect, value ?? !collect);
+                      SettingsKeys.webDavEnableCollect,
+                      value ?? !collect,
+                    );
                     if (mounted) setState(() {});
                   },
                 ),
@@ -245,7 +280,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   onToggle: (value) async {
                     final syncEnabled = value ?? !shield;
                     await GStorage.putSetting(
-                        SettingsKeys.webDavEnableDanmakuShield, syncEnabled);
+                      SettingsKeys.webDavEnableDanmakuShield,
+                      syncEnabled,
+                    );
                     if (!mounted) return;
                     setState(() {});
                     if (syncEnabled) await _syncDanmakuShield();
@@ -259,8 +296,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   enabled: enabled && !_busy,
                   onToggle: (value) async {
                     await GStorage.putSetting(
-                        SettingsKeys.webDavEnablePluginSync,
-                        value ?? !pluginSync);
+                      SettingsKeys.webDavEnablePluginSync,
+                      value ?? !pluginSync,
+                    );
                     if (mounted) setState(() {});
                   },
                 ),
@@ -272,8 +310,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   enabled: enabled && !_busy,
                   onToggle: (value) async {
                     await GStorage.putSetting(
-                        SettingsKeys.webDavEnableSettingsSync,
-                        value ?? !settingsSync);
+                      SettingsKeys.webDavEnableSettingsSync,
+                      value ?? !settingsSync,
+                    );
                     if (mounted) setState(() {});
                   },
                 ),
@@ -286,8 +325,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                 SettingsTile(
                   leading: Icons.healing_rounded,
                   title: const Text('修复收藏分区并重建云快照'),
-                  description: const Text(
-                      '把误记为表番的源直连条目迁回里番区，再以本地为准覆盖云端收藏'),
+                  description: const Text('把误记为表番的源直连条目迁回里番区，再以本地为准覆盖云端收藏'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   enabled: enabled && collect && !_busy,
                   onPressed: (_) => _repairCollectSections(),
@@ -300,22 +338,21 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
               icon: Icons.sync_rounded,
             ),
             StateActionButton.tonal(
-              onPressed:
-                  enabled && shield && !_busy ? _syncDanmakuShield : null,
+              onPressed: enabled && shield && !_busy
+                  ? _syncDanmakuShield
+                  : null,
               text: '立即同步弹幕屏蔽词',
               icon: Icons.sync_rounded,
             ),
             StateActionButton.tonal(
-              onPressed:
-                  enabled && pluginSync && !_busy ? _syncPlugins : null,
+              onPressed: enabled && pluginSync && !_busy ? _syncPlugins : null,
               text: '立即同步插件列表',
               icon: Icons.sync_rounded,
             ),
             StateActionButton.tonal(
-              onPressed:
-                  enabled && settingsSync && !_busy
-                      ? _syncSettingsNow
-                      : null,
+              onPressed: enabled && settingsSync && !_busy
+                  ? _syncSettingsNow
+                  : null,
               text: '立即同步应用设置',
               icon: Icons.sync_rounded,
             ),

@@ -243,12 +243,103 @@ void main() {
       expect(saved.entries['旧规则']!.deleted, isTrue);
     });
   });
+
+  // [my新增 20261206] 发布锁登记表（pendingLocks.json）接线测试：
+  // _init 内的启动清理 + 损坏文件改名留存。经 clientOverride /
+  // publishOpsOverride 全程零网络。
+  group('publish lock registry', () {
+    late Directory tempDirectory;
+    late _MemoryWebDavClient client;
+    File registryFile() => File(
+        '${tempDirectory.path}${Platform.pathSeparator}pendingLocks.json');
+
+    setUp(() async {
+      tempDirectory = Directory('${directory.path}/webdavTemp');
+      await tempDirectory.create(recursive: true);
+      await GStorage.putSetting(
+          SettingsKeys.webDavURL, 'https://webdav.example.invalid/dav');
+      client = _MemoryWebDavClient();
+      webDav.clientOverride = client;
+      webDav.publishOpsOverride = _MemoryPublishOps(client);
+      webDav.initialized = true;
+    });
+
+    tearDown(() async {
+      webDav.clientOverride = null;
+    });
+
+    test(
+        'startup cleanup deletes a registered stale lock and empties the registry file',
+        () async {
+      const lockPath = '/kazumiSync/plugins.json.lock';
+      await registryFile().writeAsString(
+        jsonEncode({
+          'version': 1,
+          'records': [
+            {
+              'lockPath': lockPath,
+              'txId': 'regTx1',
+              'target': 'plugins.json',
+              'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            },
+          ],
+        }),
+        flush: true,
+      );
+      client.files[lockPath] = jsonEncode({
+        'holder': 'deadbeef',
+        'txId': 'regTx1',
+        'createdAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        'target': 'plugins.json',
+      });
+
+      await webDav.init();
+
+      expect(client.files.containsKey(lockPath), isFalse,
+          reason: '登记命中的遗留锁应被删除');
+      final decoded = jsonDecode(await registryFile().readAsString());
+      expect(decoded['records'], isEmpty, reason: '登记文件被清空');
+    });
+
+    test('corrupt registry file is renamed aside and treated as empty',
+        () async {
+      await registryFile().writeAsString('{"version":1,"records":[', flush: true);
+
+      await webDav.init();
+
+      expect(registryFile().existsSync(), isFalse, reason: '原文件被改名留存');
+      final leftovers = await tempDirectory
+          .list()
+          .where((entity) =>
+              entity is File &&
+              entity.path
+                  .split(Platform.pathSeparator)
+                  .last
+                  .startsWith('pendingLocks.json.corrupt-'))
+          .toList();
+      expect(leftovers, hasLength(1), reason: '损坏文件改名留存');
+    });
+  });
 }
 
 class _MemoryWebDavClient implements webdav.Client {
+  _MemoryWebDavClient() : c = webdav.WdDio();
+
   final files = <String, String>{};
   bool failUpload = false;
   Future<void> Function()? beforeUpload;
+
+  // [my新增 20261206] _init 连接期调用（真实 WdDio 实例离线构造，仅作为
+  // options 载体；请求全走 publishOpsOverride 的内存语义）。
+  @override
+  final webdav.WdDio c;
+
+  @override
+  void setHeaders(Map<String, dynamic> headers) =>
+      c.options.headers = headers;
+
+  @override
+  Future<void> ping([CancelToken? cancelToken]) async {}
 
   @override
   Future<void> mkdir(String path, [CancelToken? cancelToken]) async {}

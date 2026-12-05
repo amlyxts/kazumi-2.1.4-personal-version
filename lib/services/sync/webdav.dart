@@ -15,6 +15,7 @@ import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_change_module.dart';
 import 'package:kazumi/modules/collect/collect_repair.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
+import 'package:kazumi/services/collect/collect_tombstone_backup.dart';
 import 'package:kazumi/services/sync/history_sync_service.dart';
 import 'package:kazumi/services/sync/webdav_lock_registry.dart';
 import 'package:kazumi/services/sync/webdav_remote_file_commit.dart';
@@ -94,8 +95,7 @@ class _WebDavClientPublishOps implements WebDavPublishOps {
   }
 
   @override
-  Future<int> copyNoOverwrite(
-      String sourcePath, String destinationPath) async {
+  Future<int> copyNoOverwrite(String sourcePath, String destinationPath) async {
     final resp = await _req(
       'COPY',
       sourcePath,
@@ -108,8 +108,7 @@ class _WebDavClientPublishOps implements WebDavPublishOps {
   }
 
   @override
-  Future<int> moveNoOverwrite(
-      String sourcePath, String destinationPath) async {
+  Future<int> moveNoOverwrite(String sourcePath, String destinationPath) async {
     final resp = await _req(
       'MOVE',
       sourcePath,
@@ -133,7 +132,7 @@ class _WebDavClientPublishOps implements WebDavPublishOps {
     return [
       for (final entry in entries)
         if (entry.isDir != true && (entry.name ?? '').isNotEmpty)
-          entry.name ?? ''
+          entry.name ?? '',
     ];
   }
 }
@@ -188,9 +187,11 @@ class WebDav {
   WebDavLockRegistry get _publishLockRegistry {
     final existing = _lockRegistry;
     if (existing != null) return existing;
-    final created = WebDavFileLockRegistry(File(
-      '${webDavLocalTempDirectory.path}${Platform.pathSeparator}pendingLocks.json',
-    ));
+    final created = WebDavFileLockRegistry(
+      File(
+        '${webDavLocalTempDirectory.path}${Platform.pathSeparator}pendingLocks.json',
+      ),
+    );
     _lockRegistry = created;
     return created;
   }
@@ -216,7 +217,8 @@ class WebDav {
       throw Exception('请先填写WebDAV URL');
     }
     // [my新增 20261206] 测试可注入内存 client（生产恒为 null）。
-    client = clientOverride ??
+    client =
+        clientOverride ??
         webdav.newClient(
           webDavURL,
           user: webDavUsername,
@@ -279,8 +281,7 @@ class WebDav {
       GStorage.getSetting(SettingsKeys.webDavEnable) &&
       GStorage.getSetting(SettingsKeys.webDavEnableDanmakuShield);
 
-  static const String _danmakuAlignmentPath =
-      '$_syncRootPath/danmakuAlignment';
+  static const String _danmakuAlignmentPath = '$_syncRootPath/danmakuAlignment';
 
   bool get isDanmakuAlignmentSyncEnabled =>
       GStorage.getSetting(SettingsKeys.webDavEnable) &&
@@ -311,21 +312,22 @@ class WebDav {
       if (!initialized) await _init();
       await _ensureLocalTempDirectory();
       await _ensureRemoteDirectory(_syncRootPath);
-      final runDirectory =
-          await webDavLocalTempDirectory.createTemp('plugin-sync-');
+      final runDirectory = await webDavLocalTempDirectory.createTemp(
+        'plugin-sync-',
+      );
       try {
         var merged = '';
         for (var attempt = 1; attempt <= 2; attempt++) {
-          final recovered =
-              await _remoteFileReader.readWithRecoveryFallback<String>(
-            destinationPath: _pluginsPath,
-            ops: _publishOps(),
-            tryDecode: (bytes) async {
-              final decoded = jsonDecodeOrNull(utf8.decode(bytes));
-              // 合法 JSON 即认为内容完整（半截 PUT 会解析失败）。
-              return decoded != null ? utf8.decode(bytes) : null;
-            },
-          );
+          final recovered = await _remoteFileReader
+              .readWithRecoveryFallback<String>(
+                destinationPath: _pluginsPath,
+                ops: _publishOps(),
+                tryDecode: (bytes) async {
+                  final decoded = jsonDecodeOrNull(utf8.decode(bytes));
+                  // 合法 JSON 即认为内容完整（半截 PUT 会解析失败）。
+                  return decoded != null ? utf8.decode(bytes) : null;
+                },
+              );
           if (!isPluginSyncEnabled) return;
           merged = await merge(recovered ?? '');
           final upload = File('${runDirectory.path}/local.json');
@@ -358,8 +360,10 @@ class WebDav {
   /// [my修复 F1 20261128] 读取端多级回退 + 代际比对冲突重新合并重走。
   Future<void> syncSettings({
     required Future<Map<String, dynamic>> Function(
-            Map<String, dynamic> remote, int remoteUpdatedAt)
-        merge,
+      Map<String, dynamic> remote,
+      int remoteUpdatedAt,
+    )
+    merge,
     required Map<String, dynamic> Function() export,
     required int Function() localUpdatedAt,
   }) {
@@ -367,22 +371,23 @@ class WebDav {
       if (!isSettingsSyncEnabled) return;
       if (!initialized) await _init();
       await _ensureRemoteDirectory(_syncRootPath);
-      final runDirectory =
-          await webDavLocalTempDirectory.createTemp('settings-sync-');
+      final runDirectory = await webDavLocalTempDirectory.createTemp(
+        'settings-sync-',
+      );
       try {
         var merged = <String, dynamic>{};
         for (var attempt = 1; attempt <= 2; attempt++) {
           var remote = <String, dynamic>{};
           var remoteUpdatedAt = 0;
-          final recoveredRoot =
-              await _remoteFileReader.readWithRecoveryFallback<Map<String, dynamic>>(
-            destinationPath: _settingsPath,
-            ops: _publishOps(),
-            tryDecode: (bytes) async {
-              final decoded = jsonDecodeOrNull(utf8.decode(bytes));
-              return decoded is Map<String, dynamic> ? decoded : null;
-            },
-          );
+          final recoveredRoot = await _remoteFileReader
+              .readWithRecoveryFallback<Map<String, dynamic>>(
+                destinationPath: _settingsPath,
+                ops: _publishOps(),
+                tryDecode: (bytes) async {
+                  final decoded = jsonDecodeOrNull(utf8.decode(bytes));
+                  return decoded is Map<String, dynamic> ? decoded : null;
+                },
+              );
           if (recoveredRoot != null) {
             remote = recoveredRoot['_data'] is Map<String, dynamic>
                 ? Map<String, dynamic>.from(recoveredRoot['_data'] as Map)
@@ -392,8 +397,10 @@ class WebDav {
           }
           if (!isSettingsSyncEnabled) return;
           merged = await merge(remote, remoteUpdatedAt);
-          final payload = jsonEncode(
-              {'_updatedAt': localUpdatedAt(), '_data': merged});
+          final payload = jsonEncode({
+            '_updatedAt': localUpdatedAt(),
+            '_data': merged,
+          });
           final upload = File('${runDirectory.path}/local.json');
           await upload.writeAsString(payload, flush: true);
           try {
@@ -422,8 +429,7 @@ class WebDav {
 
   Future<void> syncDanmakuAlignment({
     required String deviceId,
-    required Future<Map<String, dynamic>> Function(Map<String, dynamic>)
-        merge,
+    required Future<Map<String, dynamic>> Function(Map<String, dynamic>) merge,
     required Map<String, dynamic> Function() export,
   }) {
     return _runWebDavExclusive(() async {
@@ -431,8 +437,9 @@ class WebDav {
       if (!initialized) await _init();
       await _ensureLocalTempDirectory();
       await _ensureRemoteDirectory(_danmakuAlignmentPath);
-      final runDirectory =
-          await webDavLocalTempDirectory.createTemp('danmaku-align-sync-');
+      final runDirectory = await webDavLocalTempDirectory.createTemp(
+        'danmaku-align-sync-',
+      );
       try {
         var remote = <String, dynamic>{};
         final entries = await client.readDir(_danmakuAlignmentPath);
@@ -464,7 +471,9 @@ class WebDav {
   /// 扁平对齐 JSON 的并集合并 (深一层 srcEp 并集, 值保留远端原样 —
   /// 新旧裁决交给服务层 merge 回调)
   Map<String, dynamic> _mergeFlatAlignment(
-      Map<String, dynamic> a, Map<String, dynamic> b) {
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
     final out = Map<String, dynamic>.of(a);
     for (final e in b.entries) {
       if (e.value is Map) {
@@ -490,7 +499,7 @@ class WebDav {
   Future<void> syncDanmakuShield({
     required String deviceId,
     required Future<DanmakuShieldSyncState> Function(DanmakuShieldSyncState)
-        merge,
+    merge,
   }) {
     // Queue every request: an edit during an upload needs another pass.
     return _runWebDavExclusive(() async {
@@ -498,8 +507,9 @@ class WebDav {
       if (!initialized) await _init();
       await _ensureLocalTempDirectory();
       await _ensureRemoteDirectory(_danmakuShieldPath);
-      final runDirectory =
-          await webDavLocalTempDirectory.createTemp('danmaku-shield-sync-');
+      final runDirectory = await webDavLocalTempDirectory.createTemp(
+        'danmaku-shield-sync-',
+      );
       try {
         var remote = DanmakuShieldSyncState();
         final entries = await client.readDir(_danmakuShieldPath);
@@ -530,8 +540,10 @@ class WebDav {
         try {
           await runDirectory.delete(recursive: true);
         } catch (e) {
-          KazumiLogger()
-              .w('WebDav: failed to clean danmaku shield sync files', error: e);
+          KazumiLogger().w(
+            'WebDav: failed to clean danmaku shield sync files',
+            error: e,
+          );
         }
       }
     });
@@ -581,34 +593,38 @@ class WebDav {
   /// 目标缺失/下载失败/内容解析失败 → 枚举全设备恢复点降序回退。
   /// 内容解析也纳入 tryDecode（中断残留的半截 Hive 文件解析必失败）。
   Future<List<CollectedBangumi>> _readRemoteCollectibles(
-      Directory scratchDirectory) async {
+    Directory scratchDirectory,
+  ) async {
     final localFile = File(
-        '${scratchDirectory.path}${Platform.pathSeparator}collectibles.tmp');
-    final result =
-        await _remoteFileReader.readWithRecoveryFallback<List<CollectedBangumi>>(
-      destinationPath: '$_syncRootPath/collectibles.tmp',
-      ops: _publishOps(),
-      tryDecode: (bytes) async {
-        await localFile.writeAsBytes(bytes, flush: true);
-        return GStorage.getCollectiblesFromFile(localFile.path);
-      },
+      '${scratchDirectory.path}${Platform.pathSeparator}collectibles.tmp',
     );
+    final result = await _remoteFileReader
+        .readWithRecoveryFallback<List<CollectedBangumi>>(
+          destinationPath: '$_syncRootPath/collectibles.tmp',
+          ops: _publishOps(),
+          tryDecode: (bytes) async {
+            await localFile.writeAsBytes(bytes, flush: true);
+            return GStorage.getCollectiblesFromFile(localFile.path);
+          },
+        );
     return result ?? const [];
   }
 
   Future<List<CollectedBangumiChange>> _readRemoteCollectChanges(
-      Directory scratchDirectory) async {
+    Directory scratchDirectory,
+  ) async {
     final localFile = File(
-        '${scratchDirectory.path}${Platform.pathSeparator}collectchanges.tmp');
+      '${scratchDirectory.path}${Platform.pathSeparator}collectchanges.tmp',
+    );
     final result = await _remoteFileReader
         .readWithRecoveryFallback<List<CollectedBangumiChange>>(
-      destinationPath: '$_syncRootPath/collectchanges.tmp',
-      ops: _publishOps(),
-      tryDecode: (bytes) async {
-        await localFile.writeAsBytes(bytes, flush: true);
-        return GStorage.getCollectChangesFromFile(localFile.path);
-      },
-    );
+          destinationPath: '$_syncRootPath/collectchanges.tmp',
+          ops: _publishOps(),
+          tryDecode: (bytes) async {
+            await localFile.writeAsBytes(bytes, flush: true);
+            return GStorage.getCollectChangesFromFile(localFile.path);
+          },
+        );
     return result ?? const [];
   }
 
@@ -621,14 +637,17 @@ class WebDav {
     try {
       return await _runWebDavExclusive(() async {
         final files = await client.readDir(_syncRootPath);
-        final collectiblesExists =
-            files.any((file) => file.name == 'collectibles.tmp');
-        final changesExists =
-            files.any((file) => file.name == 'collectchanges.tmp');
+        final collectiblesExists = files.any(
+          (file) => file.name == 'collectibles.tmp',
+        );
+        final changesExists = files.any(
+          (file) => file.name == 'collectchanges.tmp',
+        );
         List<CollectedBangumi> remoteCollectibles = [];
         List<CollectedBangumiChange> remoteChanges = [];
-        final scratch =
-            await webDavLocalTempDirectory.createTemp('collect-repair-');
+        final scratch = await webDavLocalTempDirectory.createTemp(
+          'collect-repair-',
+        );
         try {
           if (collectiblesExists) {
             remoteCollectibles = await _readRemoteCollectibles(scratch);
@@ -645,7 +664,13 @@ class WebDav {
           } catch (_) {}
         }
         if (remoteCollectibles.isNotEmpty || remoteChanges.isNotEmpty) {
-          await GStorage.patchCollectibles(remoteCollectibles, remoteChanges);
+          // [my修改 20261206] 传入墓碑备份目录，合并后收尾（上传/清理/提示）。
+          final patch = await GStorage.patchCollectibles(
+            remoteCollectibles,
+            remoteChanges,
+            removedBackupDirectory: _removedCollectiblesBackupDirectory(),
+          );
+          await _afterTombstoneRemoval(patch);
         }
         final repaired = GStorage.collectibles.values
             .where(CollectSectionRepair.isMisplacedDirectCollectible)
@@ -661,7 +686,8 @@ class WebDav {
           await _updateBox('collectchanges');
         }
         KazumiLogger().i(
-            'WebDav: repaired ${repaired.length} misplaced collect sections');
+          'WebDav: repaired ${repaired.length} misplaced collect sections',
+        );
         return repaired.length;
       });
     } catch (e) {
@@ -677,10 +703,12 @@ class WebDav {
   /// [my修复 F1 20261128] box 读取走恢复点多级回退（半截目标不再阻断同步）。
   Future<void> _syncCollectibles() async {
     final files = await client.readDir(_syncRootPath);
-    final collectiblesExists =
-        files.any((file) => file.name == 'collectibles.tmp');
-    final changesExists =
-        files.any((file) => file.name == 'collectchanges.tmp');
+    final collectiblesExists = files.any(
+      (file) => file.name == 'collectibles.tmp',
+    );
+    final changesExists = files.any(
+      (file) => file.name == 'collectchanges.tmp',
+    );
     if (!collectiblesExists && !changesExists) {
       await _updateBox('collectibles');
       if (GStorage.collectChanges.isNotEmpty) {
@@ -698,7 +726,13 @@ class WebDav {
           ? await _readRemoteCollectChanges(scratch)
           : const <CollectedBangumiChange>[];
       if (remoteChanges.isNotEmpty || remoteCollectibles.isNotEmpty) {
-        await GStorage.patchCollectibles(remoteCollectibles, remoteChanges);
+        // [my修改 20261206] 传入墓碑备份目录，合并后收尾（上传/清理/提示）。
+        final patch = await GStorage.patchCollectibles(
+          remoteCollectibles,
+          remoteChanges,
+          removedBackupDirectory: _removedCollectiblesBackupDirectory(),
+        );
+        await _afterTombstoneRemoval(patch);
       }
     } finally {
       try {
@@ -708,6 +742,89 @@ class WebDav {
     await _updateBox('collectibles');
     if (GStorage.collectChanges.isNotEmpty) {
       await _updateBox('collectchanges');
+    }
+  }
+
+  // ---- [my新增 20261206] 删除传播安全网：墓碑备份收尾 ----
+
+  /// 墓碑移除条目的本机备份落盘目录（patchCollectibles 写、本函数组上传）。
+  Directory _removedCollectiblesBackupDirectory() => Directory(
+    '${webDavLocalTempDirectory.path}${Platform.pathSeparator}removedByCollectSync',
+  );
+
+  /// 收藏同步后的墓碑收尾：上传备份（唯一名、不走锁、best-effort）→
+  /// 清过期远端备份（30 天）→ 移除 ≥20 条 toast 一次。调用点已在
+  /// _runWebDavExclusive 内。WARNING 只记数量，不记条目标题。
+  Future<void> _afterTombstoneRemoval(CollectPatchResult patch) async {
+    if (patch.backupFile == null) return;
+    var uploaded = false;
+    try {
+      uploaded = await uploadRemovedCollectiblesBackup(patch.backupFile!);
+    } catch (_) {}
+    await _cleanupExpiredRemovedCollectibles();
+    KazumiLogger().w(
+      'Collect: 同步移除 ${patch.removedEntries.length} 条收藏'
+      '（另一设备的删除），已备份，上传=${uploaded ? '成功' : '失败'}',
+    );
+    if (patch.removedEntries.length >= 20) {
+      try {
+        KazumiDialog.showToast(
+          message: '已按其他设备的删除移除 ${patch.removedEntries.length} 条收藏，已备份',
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// 上传本机墓碑备份到
+  /// `/kazumiSync/removedCollectibles.<发布设备号>.<时间戳>.json`。
+  /// 文件名唯一、不覆盖任何东西，**不走发布锁**。状态码非 200/201/204 或
+  /// 网络层故障 → 只记 WARNING 返回 false（本机那份仍在，同步不中断）。
+  @visibleForTesting
+  Future<bool> uploadRemovedCollectiblesBackup(File backupFile) async {
+    try {
+      final name = backupFile.uri.pathSegments.last;
+      // 本机备份文件名 = <yyyyMMdd-HHmmss>.json（writeLocal 约定），时间戳
+      // 串直接从文件名推出（与 CollectPatchResult 的两字段约定一致）。
+      if (!name.endsWith('.json')) {
+        KazumiLogger().w('Collect: 墓碑备份文件名异常，跳过上传');
+        return false;
+      }
+      final stamp = name.substring(0, name.length - '.json'.length);
+      final remotePath =
+          '$_syncRootPath/'
+          '${CollectTombstoneBackup.remoteNamePrefix}'
+          '${await _publishDeviceId()}.$stamp.json';
+      final status = await _publishOps().putFromFile(
+        backupFile.path,
+        remotePath,
+      );
+      if (status != 200 && status != 201 && status != 204) {
+        KazumiLogger().w('Collect: 墓碑备份上传失败 status=$status（本机备份仍在）');
+        return false;
+      }
+      return true;
+    } catch (e) {
+      KazumiLogger().w('Collect: 墓碑备份上传失败（本机备份仍在）', error: e);
+      return false;
+    }
+  }
+
+  /// 清理过期远端墓碑备份（>30 天；逐个删除，失败忽略）。零网络副作用
+  /// 上限：一次 readDir + N 个 DELETE，均在发布串行队列内。
+  Future<void> _cleanupExpiredRemovedCollectibles() async {
+    try {
+      final files = await client.readDir(_syncRootPath);
+      final expired = CollectTombstoneBackup.expiredRemoteNames(
+        files,
+        DateTime.now(),
+      );
+      for (final name in expired) {
+        try {
+          await _publishOps().delete('$_syncRootPath/$name');
+        } catch (_) {}
+      }
+    } catch (_) {
+      // 清理失败不影响同步。
     }
   }
 
@@ -737,8 +854,9 @@ class WebDav {
         }
       }
 
-      final snapshotInitialized =
-          GStorage.getSetting(SettingsKeys.historySyncSnapshotInitialized);
+      final snapshotInitialized = GStorage.getSetting(
+        SettingsKeys.historySyncSnapshotInitialized,
+      );
       // [my修复 F2] V2 身份切换后首次发布前（幂等）：用云端现存日志最大 seq
       // 引导本地序列计数，防 (id,seq) 冲突（零额外网络请求，文件已下载）。
       await historySync.bootstrapSequenceFromFiles(
@@ -746,7 +864,8 @@ class WebDav {
       );
       final localBatch = await historySync.prepareLocalLogs(
         runDirectory: runDirectory,
-        forceCheckpoint: snapshotInitialized != true ||
+        forceCheckpoint:
+            snapshotInitialized != true ||
             snapshotReadResult.needsRepair ||
             downloads.currentDeviceLogOversized ||
             importedLegacyHistory,
@@ -781,8 +900,9 @@ class WebDav {
           true,
         );
       } else {
-        final uploadFile =
-            await historySync.copyActiveLogForUpload(runDirectory);
+        final uploadFile = await historySync.copyActiveLogForUpload(
+          runDirectory,
+        );
         if (uploadFile != null) {
           await _publishDeviceHistoryChanges(
             sourceFile: uploadFile,
@@ -873,8 +993,9 @@ class WebDav {
   Future<void> _cleanupStaleHistorySyncRunDirectories() async {
     await _ensureLocalTempDirectory();
     final staleBefore = DateTime.now().subtract(_staleRunDirectoryAge);
-    await for (final entity
-        in webDavLocalTempDirectory.list(followLinks: false)) {
+    await for (final entity in webDavLocalTempDirectory.list(
+      followLinks: false,
+    )) {
       if (entity is! Directory) {
         continue;
       }
@@ -920,20 +1041,14 @@ class WebDav {
         '${runDirectory.path}${Platform.pathSeparator}'
         'remote-events-${index++}.jsonl',
       );
-      await client.read2File(
-        '$_historyChangesPath/$name',
-        localFile.path,
-      );
+      await client.read2File('$_historyChangesPath/$name', localFile.path);
       if (name == '$deviceId.jsonl' &&
           await localFile.length() >
               HistorySyncService.checkpointLogThresholdBytes) {
         currentDeviceLogOversized = true;
       }
       eventFiles.add(
-        _DownloadedHistoryEventFile(
-          remoteName: name,
-          localFile: localFile,
-        ),
+        _DownloadedHistoryEventFile(remoteName: name, localFile: localFile),
       );
     }
 
@@ -952,16 +1067,16 @@ class WebDav {
       '${runDirectory.path}${Platform.pathSeparator}remote-snapshot.json',
     );
     final historySync = HistorySyncService();
-    final recoveredPath =
-        await _remoteFileReader.readWithRecoveryFallback<String>(
-      destinationPath: _historySnapshotPath,
-      ops: _publishOps(),
-      tryDecode: (bytes) async {
-        await localFile.writeAsBytes(bytes, flush: true);
-        await historySync.readSnapshotFile(localFile); // 解析失败 = 内容无效
-        return localFile.path;
-      },
-    );
+    final recoveredPath = await _remoteFileReader
+        .readWithRecoveryFallback<String>(
+          destinationPath: _historySnapshotPath,
+          ops: _publishOps(),
+          tryDecode: (bytes) async {
+            await localFile.writeAsBytes(bytes, flush: true);
+            await historySync.readSnapshotFile(localFile); // 解析失败 = 内容无效
+            return localFile.path;
+          },
+        );
     return recoveredPath == null ? null : File(recoveredPath);
   }
 
@@ -1048,7 +1163,8 @@ class WebDav {
       final holderValue = e.details == null ? null : e.details!['holder'];
       holder = holderValue?.toString();
       reason = '${e.kind.name}: ${e.message}';
-      isLockFailure = e.kind == WebDavPublishFailureKind.lockStale ||
+      isLockFailure =
+          e.kind == WebDavPublishFailureKind.lockStale ||
           e.kind == WebDavPublishFailureKind.lockConflict;
     } else {
       reason = e.toString();
@@ -1086,8 +1202,7 @@ class WebDav {
     var id = GStorage.getSetting(SettingsKeys.webDavPublishDeviceId);
     if (id.isEmpty) {
       final random = Random.secure();
-      id = List.generate(8, (_) => random.nextInt(16).toRadixString(16))
-          .join();
+      id = List.generate(8, (_) => random.nextInt(16).toRadixString(16)).join();
       await GStorage.putSetting(SettingsKeys.webDavPublishDeviceId, id);
     }
     _cachedPublishDeviceId = id;
@@ -1120,7 +1235,8 @@ class WebDav {
 
   Future<void> _quarantineRemoteHistoryEventFile(String remoteName) {
     final sourcePath = '$_historyChangesPath/$remoteName';
-    final quarantinePath = '$sourcePath.invalid.'
+    final quarantinePath =
+        '$sourcePath.invalid.'
         '${DateTime.now().millisecondsSinceEpoch}';
     return _quarantineRemoteFile(
       sourcePath: sourcePath,
@@ -1204,7 +1320,8 @@ class WebDav {
   }
 
   Future<void> _quarantineLegacyHistoryBackup() async {
-    final quarantinePath = '$_syncRootPath/histories.invalid.'
+    final quarantinePath =
+        '$_syncRootPath/histories.invalid.'
         '${DateTime.now().millisecondsSinceEpoch}.tmp';
     await _quarantineRemoteFile(
       sourcePath: '$_syncRootPath/histories.tmp',
@@ -1219,14 +1336,8 @@ class WebDav {
     required String description,
   }) async {
     try {
-      await client.rename(
-        sourcePath,
-        quarantinePath,
-        false,
-      );
-      KazumiLogger().w(
-        'WebDav: moved invalid $description to $quarantinePath',
-      );
+      await client.rename(sourcePath, quarantinePath, false);
+      KazumiLogger().w('WebDav: moved invalid $description to $quarantinePath');
     } catch (e, stackTrace) {
       KazumiLogger().w(
         'WebDav: failed to quarantine invalid $description',

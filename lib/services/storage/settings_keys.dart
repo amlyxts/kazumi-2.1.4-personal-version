@@ -114,6 +114,7 @@ class SettingsKeys {
     0,
     group: SettingGroup.player,
   );
+
   /// [my新增] 跳过数据源镜像 (自建 frp 反代, iOS 无代理环境用): base 形如
   /// http://host:31033, token 为镜像校验头; 两键不注册 all → 不云同步
   /// (镜像地址含家网拓扑属个人隐私)。留空 = 默认直连/走代理。
@@ -127,6 +128,7 @@ class SettingsKeys {
     '',
     group: SettingGroup.player,
   );
+
   /// [my新增] 跳过区间错标黑名单 (SkipTimeService 用, JSON: skipId → 元数据;
   /// 非用户设置, 派生数据; 不注册 all → 不云同步)
   static const skipBlacklist = SettingKey<String>(
@@ -134,6 +136,7 @@ class SettingsKeys {
     '',
     group: SettingGroup.player,
   );
+
   /// bgm 原名 → MAL id 映射持久缓存 (SkipTimeService 用, 每番一条; 非用户
   /// 设置, 派生数据; 不注册 all → 不云同步)
   static const skipTimeIdMap = SettingKey<String>(
@@ -141,6 +144,7 @@ class SettingsKeys {
     '',
     group: SettingGroup.player,
   );
+
   /// [my新增] 封面自然比例持久缓存 (瀑布流档, url → w/h): 首次进页逐卡
   /// 解析会有可感跳动, 持久化后二次进页按存值直接首建。派生数据, 不注册
   /// all → 不云同步。
@@ -797,6 +801,7 @@ class SettingsKeys {
     true,
     group: SettingGroup.player,
   );
+
   /// [my修复 F2 20261128] 历史同步设备身份 V2（修 P0-1 跨设备身份漫游）。
   /// 旧键 historySyncDeviceId 是注册同步的共享身份——手机/PC 拿到同一 id 后
   /// 双端 (id,seq) 冲突互删日志。V2 有意注册进 all 但同时列入排除名单：
@@ -824,6 +829,15 @@ class SettingsKeys {
   static const webDavPublishDeviceId = SettingKey<String>(
     'webDavPublishDeviceId',
     '',
+    group: SettingGroup.sync,
+  );
+  // [my新增 20261206] 删除传播升级过渡标记（一次性）：新删除规则生效前，
+  // "本机现存且本机日志最新记录是删除"的条目补 action=2 记录（以现状为准）。
+  // 有意不注册进 all → 不上云、每台设备各做一次（过渡只看本机日志，与
+  // webDavPublishDeviceId 同样的每设备本地语义）。
+  static const collectTombstoneBaselineApplied = SettingKey<bool>(
+    'collectTombstoneBaselineApplied',
+    false,
     group: SettingGroup.sync,
   );
   static const historySyncSnapshotInitialized = SettingKey<bool>(
@@ -1065,7 +1079,7 @@ class SettingsKeys {
   static List<SettingKey<Object?>> byGroup(SettingGroup group) {
     return [
       for (final key in all)
-        if (key.group == group) key
+        if (key.group == group) key,
     ];
   }
 

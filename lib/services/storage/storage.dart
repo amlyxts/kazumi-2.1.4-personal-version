@@ -11,11 +11,22 @@ import 'package:kazumi/modules/collect/collect_change_module.dart';
 import 'package:kazumi/modules/collect/collect_sync_merger.dart';
 import 'package:kazumi/modules/search/search_history_module.dart';
 import 'package:kazumi/modules/download/download_module.dart';
+import 'package:kazumi/services/collect/collect_tombstone_backup.dart';
 import 'package:kazumi/services/storage/history_storage_coordinator.dart';
 import 'package:kazumi/services/download/download_path_migration.dart';
 
 import 'package:kazumi/services/storage/settings_keys.dart';
 export 'package:kazumi/services/storage/settings_keys.dart';
+
+/// [my新增 20261206] patchCollectibles 的结果：因墓碑（另一设备的删除）
+/// 被移除的本机条目 + 本机备份文件（无移除时为 null）。备份文件名即远端
+/// 命名所需的时间戳串（`yyyyMMdd-HHmmss.json`）。
+class CollectPatchResult {
+  const CollectPatchResult({required this.removedEntries, this.backupFile});
+
+  final List<CollectedBangumi> removedEntries;
+  final File? backupFile;
+}
 
 class GStorage {
   /// Don't use favorites box, it's replaced by collectibles.
@@ -154,8 +165,9 @@ class GStorage {
     collectibles = await _openBoxSafe<CollectedBangumi>('collectibles');
     histories = await _openBoxSafe<History>('histories');
     _setting = await _openBoxSafe<dynamic>('setting');
-    collectChanges =
-        await _openBoxSafe<CollectedBangumiChange>('collectchanges');
+    collectChanges = await _openBoxSafe<CollectedBangumiChange>(
+      'collectchanges',
+    );
     shieldList = await _openBoxSafe<String>('shieldList');
     searchHistory = await _openBoxSafe<SearchHistory>('searchHistory');
     downloads = await _openBoxSafe<DownloadRecord>('downloads');
@@ -171,8 +183,9 @@ class GStorage {
       return await Hive.openBox<T>(boxName);
     } catch (e) {
       KazumiLogger().e(
-          'GStorage: Box "$boxName" corrupted, attempting recovery',
-          error: e);
+        'GStorage: Box "$boxName" corrupted, attempting recovery',
+        error: e,
+      );
 
       // Delete the corrupted box files
       await _deleteBoxFiles(boxName);
@@ -180,12 +193,15 @@ class GStorage {
       // Try to open again (will create a new empty box)
       try {
         final box = await Hive.openBox<T>(boxName);
-        KazumiLogger()
-            .i('GStorage: Box "$boxName" recovered successfully (data lost)');
+        KazumiLogger().i(
+          'GStorage: Box "$boxName" recovered successfully (data lost)',
+        );
         return box;
       } catch (e2) {
-        KazumiLogger()
-            .e('GStorage: Failed to recover box "$boxName"', error: e2);
+        KazumiLogger().e(
+          'GStorage: Failed to recover box "$boxName"',
+          error: e2,
+        );
         rethrow;
       }
     }
@@ -208,8 +224,10 @@ class GStorage {
         KazumiLogger().i('GStorage: Deleted lock file: $boxName.lock');
       }
     } catch (e) {
-      KazumiLogger()
-          .e('GStorage: Failed to delete box files for "$boxName"', error: e);
+      KazumiLogger().e(
+        'GStorage: Failed to delete box files for "$boxName"',
+        error: e,
+      );
     }
   }
 
@@ -233,8 +251,9 @@ class GStorage {
       await HistoryStorageCoordinator().run(() async {
         for (final tempBoxItem in tempBoxItems) {
           final tempHistory = tempBoxItem.value as History;
-          tempHistory.entryKind =
-              HistoryEntryKind.normalize(tempHistory.entryKind);
+          tempHistory.entryKind = HistoryEntryKind.normalize(
+            tempHistory.entryKind,
+          );
           final targetKey = tempHistory.key;
           final existing = histories.get(targetKey);
           if (existing == null ||
@@ -249,14 +268,18 @@ class GStorage {
   }
 
   static Future<List<CollectedBangumi>> getCollectiblesFromFile(
-      String backupFilePath) async {
+    String backupFilePath,
+  ) async {
     final backupFile = File(backupFilePath);
     final backupContent = await backupFile.readAsBytes();
-    final tempBox =
-        await Hive.openBox('tempCollectiblesBox', bytes: backupContent);
+    final tempBox = await Hive.openBox(
+      'tempCollectiblesBox',
+      bytes: backupContent,
+    );
     final tempBoxItems = tempBox.toMap().entries;
     KazumiLogger().i(
-        'WebDav: get collectibles from file. tempCollectiblesBox length ${tempBoxItems.length}');
+      'WebDav: get collectibles from file. tempCollectiblesBox length ${tempBoxItems.length}',
+    );
 
     final List<CollectedBangumi> collectibles = [];
     for (var tempBoxItem in tempBoxItems) {
@@ -267,14 +290,18 @@ class GStorage {
   }
 
   static Future<List<CollectedBangumiChange>> getCollectChangesFromFile(
-      String backupFilePath) async {
+    String backupFilePath,
+  ) async {
     final backupFile = File(backupFilePath);
     final backupContent = await backupFile.readAsBytes();
-    final tempBox =
-        await Hive.openBox('tempCollectChangesBox', bytes: backupContent);
+    final tempBox = await Hive.openBox(
+      'tempCollectChangesBox',
+      bytes: backupContent,
+    );
     final tempBoxItems = tempBox.toMap().entries;
     KazumiLogger().i(
-        'WebDav: get collectChanges from file. tempCollectChangesBox length ${tempBoxItems.length}');
+      'WebDav: get collectChanges from file. tempCollectChangesBox length ${tempBoxItems.length}',
+    );
 
     final List<CollectedBangumiChange> collectChanges = [];
     for (var tempBoxItem in tempBoxItems) {
@@ -284,16 +311,42 @@ class GStorage {
     return collectChanges;
   }
 
-  static Future<void> patchCollectibles(
-      List<CollectedBangumi> remoteCollectibles,
-      List<CollectedBangumiChange> remoteChanges) async {
-    await _runCollectChangesWriteExclusive(() async {
+  /// [my修改 20261206] 合并云端收藏并回写（带删除传播安全网）：
+  /// 1. 升级过渡（写队列外执行——写队列不可重入，见
+  ///    [_applyTombstoneBaselineTransitionIfNeeded]）；
+  /// 2. 合并 → 若有因墓碑被移除的本机条目，先写本机备份（写失败记
+  ///    WARNING 并抛出，中止本次合并、不回写收藏盒）；
+  /// 3. 回写收藏盒与变更日志（原有逻辑）；
+  /// 4. 返回结果（被移除条目 + 本机备份文件）供调用方上传/提示。
+  static Future<CollectPatchResult> patchCollectibles(
+    List<CollectedBangumi> remoteCollectibles,
+    List<CollectedBangumiChange> remoteChanges, {
+    required Directory removedBackupDirectory,
+  }) async {
+    await _applyTombstoneBaselineTransitionIfNeeded();
+    return await _runCollectChangesWriteExclusive(() async {
       final mergeResult = CollectSyncMerger.mergeWebDav(
         localCollectibles: collectibles.values.toList(),
         localChanges: collectChanges.values.toList(),
         remoteCollectibles: remoteCollectibles,
         remoteChanges: remoteChanges,
       );
+
+      // [my新增 20261206] 先备份再回写：备份失败 → 中止本次合并，收藏盒
+      // 保持原样（宁可不同步，不丢条目）。
+      File? backupFile;
+      if (mergeResult.tombstonedLocalEntries.isNotEmpty) {
+        try {
+          final backup = await CollectTombstoneBackup.writeLocal(
+            entries: mergeResult.tombstonedLocalEntries,
+            directory: removedBackupDirectory,
+          );
+          backupFile = backup.file;
+        } catch (e) {
+          KazumiLogger().w('Collect: 墓碑备份写入失败，中止本次合并（收藏盒未回写）', error: e);
+          rethrow;
+        }
+      }
 
       // Update local storage
       await collectibles.clear();
@@ -310,7 +363,51 @@ class GStorage {
 
       _collectChangeIdInitialized = false;
       _initializeNextCollectChangeIdLocked();
+
+      return CollectPatchResult(
+        removedEntries: mergeResult.tombstonedLocalEntries,
+        backupFile: backupFile,
+      );
     });
+  }
+
+  /// [my新增 20261206] 删除传播升级过渡（一次性，标记键
+  /// collectTombstoneBaselineApplied 置位后不再执行）：给"本机现存且本机
+  /// 日志最新记录是删除"的条目补一条 action=2 记录——以现状为准，防止
+  /// 新删除规则生效时历史删除记录让现存收藏凭空消失。只看本机日志，不
+  /// 依赖远端数据。
+  /// 必须在收藏写队列**外**调用（_runCollectChangesWriteExclusive 不可
+  /// 重入，内部再调 appendCollectChange 会死锁）。
+  static Future<void> _applyTombstoneBaselineTransitionIfNeeded() async {
+    if (GStorage.getSetting(SettingsKeys.collectTombstoneBaselineApplied)) {
+      return;
+    }
+    final latestById = <int, CollectedBangumiChange>{};
+    for (final change in collectChanges.values) {
+      final existing = latestById[change.bangumiID];
+      if (existing == null || change.timestamp >= existing.timestamp) {
+        latestById[change.bangumiID] = change;
+      }
+    }
+    var transitioned = 0;
+    for (final collect in collectibles.values.toList()) {
+      final latest = latestById[collect.bangumiItem.id];
+      if (latest != null && latest.action == 3) {
+        await appendCollectChange(
+          bangumiId: collect.bangumiItem.id,
+          action: 2,
+          type: collect.type,
+        );
+        transitioned++;
+      }
+    }
+    await GStorage.putSetting(
+      SettingsKeys.collectTombstoneBaselineApplied,
+      true,
+    );
+    if (transitioned > 0) {
+      KazumiLogger().w('Collect: 删除传播过渡 — $transitioned 条现存收藏以现状为准');
+    }
   }
 
   static T getSetting<T>(
@@ -347,7 +444,10 @@ class GStorage {
 
   static Stream<void> watchSettings(Iterable<SettingKey<Object?>> keys) {
     final names = keys.map((key) => key.name).toSet();
-    return _setting.watch().where((event) => names.contains(event.key)).map((_) {});
+    return _setting
+        .watch()
+        .where((event) => names.contains(event.key))
+        .map((_) {});
   }
 
   static List<String> getStringListSettingByName(

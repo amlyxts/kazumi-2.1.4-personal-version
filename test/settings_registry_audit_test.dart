@@ -48,6 +48,8 @@ void main() {
       'bgmAccountPassword',
       // F1 发布设备标识（每设备本地，锁语义依赖独立）
       'webDavPublishDeviceId',
+      // 删除传播过渡标记（一次性，只看本机日志，每设备各做一次）
+      'collectTombstoneBaselineApplied',
     ];
     for (final name in intentionallyUnregistered) {
       expect(SettingsKeys.byName(name), isNull, reason: '$name 应保持未注册');

@@ -9,17 +9,20 @@ class CollectiblesMergeResult {
   const CollectiblesMergeResult({
     required this.collectibles,
     required this.changes,
+    this.tombstonedLocalEntries = const [],
   });
 
   final List<CollectedBangumi> collectibles;
   final List<CollectedBangumiChange> changes;
+
+  /// [my新增 20261206] 被墓碑过滤掉、且合并前本机存活（localCollectibles
+  /// 里有）的条目 — 供上层备份后再回写。只出现在远端快照里的条目被过滤
+  /// 时不算本机丢失，不放进此列表。默认 const [] 保证既有构造方零改动。
+  final List<CollectedBangumi> tombstonedLocalEntries;
 }
 
 class BangumiUploadMutation {
-  const BangumiUploadMutation({
-    required this.bangumiId,
-    required this.type,
-  });
+  const BangumiUploadMutation({required this.bangumiId, required this.type});
 
   final int bangumiId;
   final int type;
@@ -68,26 +71,26 @@ class CollectSyncMerger {
     // 丢弃 → patchCollectibles 清库回写后本地条目消失 (里番收藏
     // 清空的另一半根因)。本地独有条目无条件保留, 由 changes 回放
     // 决定其最终 type。
-    final mergedCollectibles =
-        remoteCollectibles.map(_copyCollectible).toList();
-    final remoteIds = remoteCollectibles
-        .map((c) => c.bangumiItem.id)
-        .toSet();
+    final mergedCollectibles = remoteCollectibles
+        .map(_copyCollectible)
+        .toList();
+    final remoteIds = remoteCollectibles.map((c) => c.bangumiItem.id).toSet();
     for (final local in localCollectibles) {
       if (!remoteIds.contains(local.bangumiItem.id)) {
         mergedCollectibles.add(_copyCollectible(local));
       }
     }
     final newLocalChanges = localChanges.where((localChange) {
-      return !remoteChanges
-          .any((remoteChange) => remoteChange.id == localChange.id);
-    }).toList()
-      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      return !remoteChanges.any(
+        (remoteChange) => remoteChange.id == localChange.id,
+      );
+    }).toList()..sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
     for (final change in newLocalChanges) {
       if (change.action == 3) {
-        mergedCollectibles
-            .removeWhere((item) => item.bangumiItem.id == change.bangumiID);
+        mergedCollectibles.removeWhere(
+          (item) => item.bangumiItem.id == change.bangumiID,
+        );
         continue;
       }
 
@@ -118,10 +121,67 @@ class CollectSyncMerger {
         } else {
           mergedCollectibles[index] = changedCollectible;
         }
-      } else if (change.action == 2 && index != -1) {
-        mergedCollectibles[index] = changedCollectible;
+      } else if (change.action == 2) {
+        // [my修复 20261206] 更新记录晚于删除记录时（典型：删除传播升级
+        // 过渡补的 action=2"以现状为准"记录），条目已被前一条删除回放
+        // removeWhere（index=-1），原实现直接跳过 = 过渡无效、条目照样
+        // 消失。更新比删除新 ⇒ 条目应以更新状态存在：缺失时按本地现存
+        // 条目重建（changedCollectible 本就以 localCollectibles 为基底）。
+        if (index == -1) {
+          mergedCollectibles.add(changedCollectible);
+        } else {
+          mergedCollectibles[index] = changedCollectible;
+        }
       }
     }
+
+    // [my修复 20261206] 删除跨设备传播（缺陷 C）：回放之后按"本机∪远端
+    // 变更记录中该条目最新一条"过滤，是删除则不进入合并结果。
+    // 根因：原规则是"云端快照 ∪ 本地独有条目"，远端删除记录只用于回放
+    // "本机新变更"，从不作用于本地独有条目；且本机删除记录被对端原样
+    // 回传后不再回放 → 一台设备取消收藏后被另一台传回复活，追番区条目
+    // 还会在下次 Bangumi 全量同步时被重新上传到 bgm。
+    // - 无任何变更记录的条目保留（"里番收藏被清空"事故不重演）；
+    // - 同秒且恰有一条是删除 → 取非删除那条（宁可多留）；
+    // - 删除之后有更新的新增或更新记录 → 保留（改状态也算重新确认）；
+    // - 被过滤且合并前本机存活的条目进 tombstonedLocalEntries 供上层备份。
+    final allChanges = [...localChanges, ...remoteChanges];
+    CollectedBangumiChange? latestChangeFor(int bangumiId) {
+      CollectedBangumiChange? latest;
+      for (final change in allChanges) {
+        if (change.bangumiID != bangumiId) continue;
+        if (latest == null) {
+          latest = change;
+          continue;
+        }
+        if (change.timestamp > latest.timestamp) {
+          latest = change;
+        } else if (change.timestamp == latest.timestamp &&
+            (latest.action == 3) != (change.action == 3)) {
+          // 同秒且恰有一方是删除 → 取非删除（宁可多留）。
+          latest = change.action == 3 ? latest : change;
+        }
+      }
+      return latest;
+    }
+
+    final tombstonedLocalEntries = <CollectedBangumi>[];
+    final survivedCollectibles = <CollectedBangumi>[];
+    for (final entry in mergedCollectibles) {
+      final latest = latestChangeFor(entry.bangumiItem.id);
+      if (latest != null && latest.action == 3) {
+        if (localCollectibles.any(
+          (local) => local.bangumiItem.id == entry.bangumiItem.id,
+        )) {
+          tombstonedLocalEntries.add(entry);
+        }
+        continue;
+      }
+      survivedCollectibles.add(entry);
+    }
+    mergedCollectibles
+      ..clear()
+      ..addAll(survivedCollectibles);
 
     final mergedChanges = <int, CollectedBangumiChange>{
       for (final change in remoteChanges) change.id: change,
@@ -131,6 +191,7 @@ class CollectSyncMerger {
     return CollectiblesMergeResult(
       collectibles: mergedCollectibles,
       changes: mergedChanges,
+      tombstonedLocalEntries: tombstonedLocalEntries,
     );
   }
 
@@ -156,21 +217,15 @@ class CollectSyncMerger {
       remoteMap[item.bangumiId] = item;
     }
 
-    final localOnlyIds = localMap.keys
-        .toSet()
-        .difference(remoteMap.keys.toSet())
-        .toList()
-      ..sort();
-    final remoteOnlyIds = remoteMap.keys
-        .toSet()
-        .difference(localMap.keys.toSet())
-        .toList()
-      ..sort();
-    final sharedIds = localMap.keys
-        .toSet()
-        .intersection(remoteMap.keys.toSet())
-        .toList()
-      ..sort();
+    final localOnlyIds =
+        localMap.keys.toSet().difference(remoteMap.keys.toSet()).toList()
+          ..sort();
+    final remoteOnlyIds =
+        remoteMap.keys.toSet().difference(localMap.keys.toSet()).toList()
+          ..sort();
+    final sharedIds =
+        localMap.keys.toSet().intersection(remoteMap.keys.toSet()).toList()
+          ..sort();
     final mismatchIds = <int>[];
     for (final id in sharedIds) {
       if (localMap[id]!.type != remoteMap[id]!.type.toCollectType().value) {

@@ -19,15 +19,15 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 /// 4. 失败后重试成功 → 收敛（标志清除、删除完成）。
 /// bgm 网页删除通道经 bgmWebRemoverForTest 注入，单测不起 webview。
 BangumiItem _directItem(int id) => BangumiItem.fromJson({
-      'id': id,
-      'type': 2,
-      'name': 'direct-$id',
-      'name_cn': '',
-      'summary': '',
-      'date': '2024-01-01',
-      'rating': {'rank': 0, 'score': 0.0, 'total': 0},
-      'images': {'large': '', 'common': ''},
-    });
+  'id': id,
+  'type': 2,
+  'name': 'direct-$id',
+  'name_cn': '',
+  'summary': '',
+  'date': '2024-01-01',
+  'rating': {'rank': 0, 'score': 0.0, 'total': 0},
+  'images': {'large': '', 'common': ''},
+});
 
 void main() {
   late Directory directory;
@@ -72,8 +72,9 @@ void main() {
     expect(controller.bgmWebRemoveFailed, isFalse);
     // 删除传播：变更日志 action=3
     expect(
-      GStorage.collectChanges.values
-          .any((c) => c.bangumiID == 3001 && c.action == 3),
+      GStorage.collectChanges.values.any(
+        (c) => c.bangumiID == 3001 && c.action == 3,
+      ),
       isTrue,
     );
   });
@@ -100,8 +101,9 @@ void main() {
     expect(GStorage.collectibles.get(3002), isNull);
     expect(controller.bgmWebRemoveFailed, isFalse);
     expect(
-      GStorage.collectChanges.values
-          .any((c) => c.bangumiID == 3002 && c.action == 3),
+      GStorage.collectChanges.values.any(
+        (c) => c.bangumiID == 3002 && c.action == 3,
+      ),
       isTrue,
     );
   });
@@ -121,8 +123,9 @@ void main() {
     expect(controller.bgmWebRemoveFailed, isTrue);
     // 不记删除变更（删除未发生）
     expect(
-      GStorage.collectChanges.values
-          .any((c) => c.bangumiID == 3003 && c.action == 3),
+      GStorage.collectChanges.values.any(
+        (c) => c.bangumiID == 3003 && c.action == 3,
+      ),
       isFalse,
     );
   });
@@ -147,6 +150,71 @@ void main() {
     expect(controller.bgmWebRemoveFailed, isFalse);
     expect(GStorage.collectibles.get(3004), isNull);
     expect(BgmWebService.loadMap()[item.id.toString()], isNull);
+  });
+
+  // [my新增 20261206] 追番页取消收藏（删除本地和 Bangumi）：追番区条目
+  // （info 空、id < 1e8，非直连）经 cancelCollectOnBgm 走条目自身 id 寻址
+  // 的网页删除通道，先远端后本地。弹窗本身不自动化（需真实界面导航栈），
+  // 由用户在 PC 上人工验证。
+  group('追番页取消收藏（cancelCollectOnBgm）', () {
+    test('远端删除成功：返回 true，本地已删，变更日志 action=3，'
+        '以条目自身 id 寻址', () async {
+      final item = _directItem(3011);
+      await controller.addCollectLocalOnly(item, type: 2, section: 0);
+      expect(GStorage.collectibles.get(3011), isNotNull);
+      final removedIds = <int>[];
+      controller.bgmWebRemoverForTest = (bgmId) async {
+        removedIds.add(bgmId);
+        return true;
+      };
+
+      final ok = await controller.cancelCollectOnBgm(item);
+
+      expect(ok, isTrue);
+      expect(removedIds, [3011], reason: '以条目自身 id 寻址（不经映射表）');
+      expect(GStorage.collectibles.get(3011), isNull, reason: '先远端后本地');
+      expect(
+        GStorage.collectChanges.values.any(
+          (c) => c.bangumiID == 3011 && c.action == 3,
+        ),
+        isTrue,
+        reason: '删除传播：变更日志 action=3',
+      );
+    });
+
+    test('远端删除失败：返回 false，本地条目保留，无删除记录', () async {
+      final item = _directItem(3012);
+      await controller.addCollectLocalOnly(item, type: 2, section: 0);
+      controller.bgmWebRemoverForTest = (_) async => false;
+
+      final ok = await controller.cancelCollectOnBgm(item);
+
+      expect(ok, isFalse);
+      expect(GStorage.collectibles.get(3012), isNotNull, reason: '本地保留');
+      expect(
+        GStorage.collectChanges.values.any(
+          (c) => c.bangumiID == 3012 && c.action == 3,
+        ),
+        isFalse,
+        reason: '删除未发生，不记变更',
+      );
+    });
+
+    test('Bangumi 同步关闭时 deleteCollect 不弹窗，直接本地删除（防回归）', () async {
+      // bangumiSyncEnable 默认 false，无需改设置。
+      final item = _directItem(3013);
+      await controller.addCollectLocalOnly(item, type: 2, section: 0);
+
+      await controller.deleteCollect(item);
+
+      expect(GStorage.collectibles.get(3013), isNull);
+      expect(
+        GStorage.collectChanges.values.any(
+          (c) => c.bangumiID == 3013 && c.action == 3,
+        ),
+        isTrue,
+      );
+    });
   });
 }
 

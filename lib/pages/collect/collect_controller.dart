@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
@@ -17,10 +16,15 @@ import 'package:kazumi/services/logging/logger.dart';
 
 part 'collect_controller.g.dart';
 
+// [my修改 20261206] 移除 openWeb（"打开网页"按钮按用户决定删除——原按钮
+// 只删本地不删 bgm，且引导用户离开应用）；新增 removeRemoteAndLocal
+// （真正删除本地与 Bangumi 收藏）。
+// Bangumi 官方 API 的收藏接口只有 POST/PATCH、无 DELETE，真正删除只能走
+// 网页登录态（removeSubjectCollectWeb），故删除路径为 removeRemoteAndLocal。
 enum _BangumiDeleteSyncAction {
   deleteLocalOnly,
   markAbandoned,
-  openWeb,
+  removeRemoteAndLocal,
   cancel,
 }
 
@@ -76,10 +80,16 @@ abstract class _CollectController with Store {
   /// [my修改] 仅本地收藏 (跳过 Bangumi 同步): 用于无真实 bangumi id 的
   /// 直连源条目 (本地哈希 id), 同步对不存在条目无意义。
   @action
-  Future<void> addCollectLocalOnly(BangumiItem bangumiItem,
-      {type = 1, int section = 0}) async {
-    await _collectCrudRepository.addCollectible(bangumiItem, type,
-        section: section);
+  Future<void> addCollectLocalOnly(
+    BangumiItem bangumiItem, {
+    type = 1,
+    int section = 0,
+  }) async {
+    await _collectCrudRepository.addCollectible(
+      bangumiItem,
+      type,
+      section: section,
+    );
     await GStorage.appendCollectChange(
       bangumiId: bangumiItem.id,
       action: 1,
@@ -175,8 +185,11 @@ abstract class _CollectController with Store {
           return;
         }
         if (type != getCollectType(original.bangumiItem)) {
-          await addCollectLocalOnly(original.bangumiItem,
-              type: type, section: 1);
+          await addCollectLocalOnly(
+            original.bangumiItem,
+            type: type,
+            section: 1,
+          );
           await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
         }
         return;
@@ -227,31 +240,82 @@ abstract class _CollectController with Store {
     );
     loadCollectibles();
 
-    await _syncBangumiCollectIfEnabled(
-      bangumiItem.id,
-      type,
-    );
+    await _syncBangumiCollectIfEnabled(bangumiItem.id, type);
   }
 
   @action
   Future<void> deleteCollect(BangumiItem bangumiItem) async {
+    // [my修改 20261206] 主体抽为 deleteCollectWithNotice（远端删除失败
+    // 重弹窗时需携带说明文案），本入口保持原签名（notice 为空）。
+    await deleteCollectWithNotice(bangumiItem);
+  }
+
+  /// [my新增 20261206] 追番区条目的真正取消收藏：先删 Bangumi 网页收藏
+  /// （API 无 DELETE，走网页登录态），成功才删本地——顺序沿用里番页 F4：
+  /// 本地先删而 bgm 上还在的话，下次 Bangumi 全量同步会把条目当"远端有、
+  /// 本地没有"重新拉回来。寻址用条目自身 id（真实 bgm 条目即真实 id；
+  /// 里番区哈希条目不走此路径，见前置判断）。
+  /// 返回 false = 前置不满足或远端删除失败（本地未动，提示由调用方负责）。
+  Future<bool> cancelCollectOnBgm(BangumiItem item) async {
+    // 直连条目不在 Bangumi 上；无 webview 通道的平台无法走网页删除。
+    if (CollectSectionRepair.isDirectSourceItem(item) ||
+        !BgmWebService.webviewFetchSupported) {
+      return false;
+    }
+    bool removed;
+    try {
+      removed = bgmWebRemoverForTest != null
+          ? await bgmWebRemoverForTest!(item.id)
+          : await BgmWebService.removeSubjectCollectWeb(item.id);
+    } catch (e) {
+      KazumiLogger().w(
+        'Collect: bgm web remove failed id=${item.id}',
+        error: e,
+      );
+      removed = false;
+    }
+    if (!removed) {
+      // 远端失败：什么都不删，不弹提示（调用方重弹窗让用户决定）。
+      return false;
+    }
+    await deleteCollectLocalOnly(item);
+    return true;
+  }
+
+  /// [my新增 20261206] 取消收藏主体（[notice] 非空时在弹窗中先显示说明，
+  /// 用于远端删除失败后的重弹窗）。调用链在 deleteCollect 的 mobx action
+  /// 内执行（递归重弹窗亦然），observable 变更始终处于 action 上下文。
+  Future<void> deleteCollectWithNotice(
+    BangumiItem bangumiItem, {
+    String? notice,
+  }) async {
     // [my新增] 直连源条目不在 Bangumi 上, 直接本地删除, 不弹 bgm 对话框
     if (CollectSectionRepair.isDirectSourceItem(bangumiItem)) {
       await _deleteCollectLocally(bangumiItem);
       return;
     }
-    final action = await _resolveBangumiDeleteSyncAction(bangumiItem);
+    final action = await _resolveBangumiDeleteSyncAction(
+      bangumiItem,
+      notice: notice,
+    );
     switch (action) {
       case _BangumiDeleteSyncAction.markAbandoned:
-        await addCollect(
-          bangumiItem,
-          type: CollectType.abandoned.value,
-        );
+        await addCollect(bangumiItem, type: CollectType.abandoned.value);
         return;
 
-      case _BangumiDeleteSyncAction.openWeb:
-        await _deleteCollectLocally(bangumiItem);
-        await _openBangumiSubjectPage(bangumiItem.id);
+      // [my新增 20261206] 先删 bgm（网页登录态），成功才删本地；失败保留
+      // 本地条目并重弹窗带说明——不做自动兜底：用户确认的是"删除"，登录
+      // 失效时不自动改成"标记为抛弃"，由用户在重弹窗里自己选。
+      case _BangumiDeleteSyncAction.removeRemoteAndLocal:
+        final removed = await cancelCollectOnBgm(bangumiItem);
+        if (!removed) {
+          await deleteCollectWithNotice(
+            bangumiItem,
+            notice:
+                '删除 Bangumi 收藏失败，登录可能已失效。收藏已保留。'
+                '可重试，或改用“标记为抛弃”。',
+          );
+        }
         return;
 
       case _BangumiDeleteSyncAction.deleteLocalOnly:
@@ -309,8 +373,15 @@ abstract class _CollectController with Store {
     unawaited(removeCollectFromBgmWeb(bangumiItem));
   }
 
+  /// [my修改 20261206] 确认弹窗重做（用户决策）：标题"取消收藏"；三选——
+  /// 取消 / 标记为抛弃（原文案与行为不变，登录失效时的备选，不自动兜底）/
+  /// 删除本地和 Bangumi（主按钮，仅 webview 平台显示；API 无 DELETE，走
+  /// 网页登录态）。"打开网页（仅删本地）"按钮按用户决定移除。
+  /// [notice] 非空时先显示说明（远端删除失败重弹窗），再显示固定文案。
   Future<_BangumiDeleteSyncAction?> _resolveBangumiDeleteSyncAction(
-      BangumiItem bangumiItem) async {
+    BangumiItem bangumiItem, {
+    String? notice,
+  }) async {
     final bool syncEnable = GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
     if (!syncEnable) {
       return _BangumiDeleteSyncAction.deleteLocalOnly;
@@ -319,9 +390,11 @@ abstract class _CollectController with Store {
     return KazumiDialog.show<_BangumiDeleteSyncAction>(
       clickMaskDismiss: true,
       builder: (context) => AlertDialog(
-        title: const Text('Bangumi 不支持删除收藏'),
-        content: const Text(
-          '因为安全考虑，Bangumi 未提供删除接口，您可以选择把本地和远端标记为“抛弃”，或者选择仅删除本地收藏并打开网页后手动删除 Bangumi 数据。',
+        title: const Text('取消收藏'),
+        content: Text(
+          '${notice == null ? '' : '$notice\n\n'}'
+          '同时删除本地收藏和 Bangumi 上的收藏。删除后，这条收藏会从你的 '
+          'Bangumi 账号中移除。',
         ),
         actions: [
           TextButton(
@@ -332,35 +405,33 @@ abstract class _CollectController with Store {
           ),
           TextButton(
             onPressed: () {
-              Navigator.of(context).pop(_BangumiDeleteSyncAction.openWeb);
-            },
-            child: const Text('打开网页'),
-          ),
-          FilledButton(
-            onPressed: () {
               Navigator.of(context).pop(_BangumiDeleteSyncAction.markAbandoned);
             },
             child: const Text('标记为抛弃'),
           ),
+          // API 无 DELETE：真正删除需网页登录态，仅 webview 平台提供。
+          if (BgmWebService.webviewFetchSupported)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(
+                  context,
+                ).pop(_BangumiDeleteSyncAction.removeRemoteAndLocal);
+              },
+              child: const Text('删除本地和 Bangumi'),
+            ),
         ],
       ),
     );
   }
 
-  Future<void> _openBangumiSubjectPage(int bangumiId) async {
-    final url = Uri.parse('https://bangumi.tv/subject/$bangumiId');
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
-      return;
-    }
-    KazumiDialog.showToast(message: '无法打开 Bangumi 网页');
-  }
-
   Future<bool> _syncBangumiCollectIfEnabled(
-      int bangumiId, int localType) async {
+    int bangumiId,
+    int localType,
+  ) async {
     final bool syncEnable = GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
-    final bool showImmediateSyncToast =
-        GStorage.getSetting(SettingsKeys.bangumiImmediateSyncToastEnable);
+    final bool showImmediateSyncToast = GStorage.getSetting(
+      SettingsKeys.bangumiImmediateSyncToastEnable,
+    );
 
     if (!syncEnable) {
       return true;
@@ -371,8 +442,10 @@ abstract class _CollectController with Store {
       if (showImmediateSyncToast) {
         KazumiDialog.showToast(message: '正在同步到 Bangumi...');
       }
-      final bool synced =
-          await bangumi.syncCollectibleWhenIdle(bangumiId, localType);
+      final bool synced = await bangumi.syncCollectibleWhenIdle(
+        bangumiId,
+        localType,
+      );
       if (synced && showImmediateSyncToast) {
         KazumiDialog.showToast(message: '已同步到 Bangumi');
         return true;
@@ -386,8 +459,8 @@ abstract class _CollectController with Store {
       return true;
     } catch (e, stackTrace) {
       KazumiDialog.showToast(
-          message:
-              '本地已保存；同步到 Bangumi 失败：${BangumiSyncService.describeError(e)}');
+        message: '本地已保存；同步到 Bangumi 失败：${BangumiSyncService.describeError(e)}',
+      );
       KazumiLogger().e(
         'Bangumi: immediate collect sync failed. bangumiId=$bangumiId, type=$localType',
         error: e,
@@ -402,8 +475,11 @@ abstract class _CollectController with Store {
     loadCollectibles();
   }
 
-  void _reportSyncError(String message, ValueChanged<String> onError,
-      {Object? error}) {
+  void _reportSyncError(
+    String message,
+    ValueChanged<String> onError, {
+    Object? error,
+  }) {
     if (error != null) {
       KazumiLogger().e(message, error: error);
     }
@@ -411,8 +487,9 @@ abstract class _CollectController with Store {
   }
 
   Future<bool> _connectWebDav(ValueChanged<String> onError) async {
-    final bool webDavCollectEnable =
-        GStorage.getSetting(SettingsKeys.webDavEnableCollect);
+    final bool webDavCollectEnable = GStorage.getSetting(
+      SettingsKeys.webDavEnableCollect,
+    );
     if (!webDavCollectEnable) {
       _reportSyncError('请开启 WebDAV 收藏同步', onError);
       return false;
@@ -430,9 +507,7 @@ abstract class _CollectController with Store {
     return true;
   }
 
-  Future<bool> syncCollectibles({
-    required ValueChanged<String> onError,
-  }) async {
+  Future<bool> syncCollectibles({required ValueChanged<String> onError}) async {
     if (!await _connectWebDav(onError)) return false;
     try {
       await WebDav().syncCollectibles();
@@ -477,7 +552,8 @@ abstract class _CollectController with Store {
       await _collectCrudRepository.clearFavorites();
       loadCollectibles();
       KazumiLogger().d(
-          'GStorage: detected $count uncategorized favorites, migrated to collectibles');
+        'GStorage: detected $count uncategorized favorites, migrated to collectibles',
+      );
     }
   }
 

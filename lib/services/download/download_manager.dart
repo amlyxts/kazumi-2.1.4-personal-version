@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:kazumi/modules/download/download_module.dart';
@@ -20,6 +21,72 @@ class _NotM3u8Exception implements Exception {
   _NotM3u8Exception(this.message);
   @override
   String toString() => message;
+}
+
+// ====== [my修复] 移植上游 2.4.7 3ae13bfb: 分段校验 + 强 ETag 续传保护 ======
+// 直链多连接架构下的两个缺口: ① 分段请求不校验 206/Content-Range, 服务器
+// 无视 Range 返回 200 时会把整文件追加进分片 (长度校验兜底太晚, 白耗带宽);
+// ② 续传只认本地字节偏移, 换源/签名 URL 指向新内容时会静默拼出损坏文件。
+final _byteRangePattern =
+    RegExp(r'^bytes (\d+)-(\d+)/(\d+)$', caseSensitive: false);
+final _strongETagPattern = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
+
+/// 强 ETag sidecar: 记录"从 0 偏移写入的字节"对应的强校验器。
+/// 对 URL 做哈希 — 过期签名 URL 不与视频一起落盘。(上游 _DirectFileValidator
+/// 原样移植; 并行路径复用同一格式)
+class _DirectFileValidator {
+  final File file;
+  final String resource;
+
+  _DirectFileValidator(String tmpPath, String url)
+      : file = File('$tmpPath.etag'),
+        resource = sha256.convert(utf8.encode(url)).toString();
+
+  Future<String?> read() async {
+    final lines = await file.readAsLines(encoding: latin1);
+    if (lines.length == 2 &&
+        lines.first == resource &&
+        _strongETagPattern.hasMatch(lines.last)) {
+      return lines.last;
+    }
+    return null;
+  }
+
+  Future<void> save(String tag) async {
+    await file.writeAsString('$resource\n$tag', encoding: latin1, flush: true);
+  }
+
+  Future<void> clear() async {
+    if (await file.exists()) await file.delete();
+  }
+}
+
+/// 校验 206 分段响应的 Content-Range 与请求偏移一致 (上游 _readPartialRange
+/// 适配 bounded 分段: offset = 段起点+已有字节数)。
+({int start, int end, int total}) _readSegmentRange(
+    Headers headers, int offset) {
+  final match = _byteRangePattern
+      .firstMatch(headers.value(HttpHeaders.contentRangeHeader) ?? '');
+  final start = int.tryParse(match?.group(1) ?? '');
+  final end = int.tryParse(match?.group(2) ?? '');
+  final total = int.tryParse(match?.group(3) ?? '');
+  if (start == null ||
+      start != offset ||
+      end == null ||
+      end < offset ||
+      total == null ||
+      end >= total) {
+    throw const HttpException('服务器返回的视频字节范围不一致，无法继续下载');
+  }
+  return (start: start, end: end, total: total);
+}
+
+/// 服务器无视 Range/If-Range 校验返回 200, 或分段 total/ETag 与已有字节
+/// 不一致 — 本地分片不能再与响应拼接, 必须弃片重新探测 (任务级重启一次)。
+class _ParallelResourceChangedException implements Exception {
+  const _ParallelResourceChangedException();
+  @override
+  String toString() => '直链资源校验不一致，已丢弃旧分片重新下载';
 }
 
 class _InsufficientStorageException implements Exception {
@@ -850,8 +917,44 @@ class DownloadManager implements IDownloadManager {
     required String metaPath,
     required int connections,
   }) async {
+    // [my修复] 3ae13bfb: If-Range 校验不过 (换源/资源变更) 时弃片重探测
+    // 一次 — 重试由内层清理全部并行状态, 第二次仍不一致则上抛走失败。
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await _runParallelDirectDownloadAttempt(
+          task: task,
+          episode: episode,
+          videoUrl: videoUrl,
+          httpHeaders: httpHeaders,
+          tmpPath: tmpPath,
+          metaPath: metaPath,
+          connections: connections,
+        );
+      } on _ParallelResourceChangedException catch (e) {
+        if (attempt >= 2) rethrow;
+        KazumiLogger().w(
+          'DownloadManager: direct resource changed, discarding parts and re-probing',
+          error: e,
+        );
+        continue;
+      }
+    }
+  }
+
+  Future<bool?> _runParallelDirectDownloadAttempt({
+    required DownloadTask task,
+    required DownloadEpisode episode,
+    required String videoUrl,
+    required Map<String, String> httpHeaders,
+    required String tmpPath,
+    required String metaPath,
+    required int connections,
+  }) async {
     final key = _taskKey(task.recordKey, task.episodeNumber);
     final metaFile = File(metaPath);
+    // [my修复] 3ae13bfb: 强 ETag sidecar — 续传前提
+    final validator = _DirectFileValidator(tmpPath, videoUrl);
+    String? strongETag;
 
     int totalSize = 0;
     List<int> bounds = const [];
@@ -872,6 +975,21 @@ class DownloadManager implements IDownloadManager {
         bounds = const [];
       }
     }
+    if (totalSize > 0) {
+      // [my修复] 3ae13bfb: 仅在有强 ETag 依据时才允许续传; sidecar 缺失/
+      // 非强校验器 → 无法确认分片与当前资源一致, 弃片重来 (上游 discardPrefix)。
+      strongETag = await validator.file.exists()
+          ? await validator.read()
+          : null;
+      if (strongETag == null) {
+        KazumiLogger().w(
+            'DownloadManager: no strong ETag for resumed direct download, discarding parts');
+        await metaFile.delete();
+        await _deletePartFiles(tmpPath, bounds.length);
+        totalSize = 0;
+        bounds = const [];
+      }
+    }
     final tmpExists = await File(tmpPath).exists();
     if (totalSize == 0) {
       if (tmpExists) return false; // 遗留单连接 tmp, 走原路径续传
@@ -881,6 +999,11 @@ class DownloadManager implements IDownloadManager {
       // 服务器无视 Range 返回 200 全量流时立即取消, 不吞整个文件。
       final probeToken = CancelToken();
       final probeHeaders = Map<String, String>.from(httpHeaders)
+        ..removeWhere((key, _) =>
+            key.toLowerCase() == HttpHeaders.rangeHeader ||
+            key.toLowerCase() == HttpHeaders.acceptEncodingHeader ||
+            key.toLowerCase() == HttpHeaders.ifRangeHeader)
+        ..[HttpHeaders.acceptEncodingHeader] = 'identity'
         ..['Range'] = 'bytes=0-0';
       final probe = await _http.getStream(
         videoUrl,
@@ -897,6 +1020,15 @@ class DownloadManager implements IDownloadManager {
       final totalMatch = RegExp(r'/(\d+)').firstMatch(contentRange);
       if (totalMatch == null) return false;
       totalSize = int.parse(totalMatch.group(1)!);
+      // [my修复] 3ae13bfb: 探测响应即记录强 ETag (无强校验器时照常下载,
+      // 但此后续传会被上面的 gate 弃片 — 与上游"仅强 ETag 允许续传"一致)
+      final probeTag = probe.headers.value(HttpHeaders.etagHeader);
+      strongETag = probeTag != null && _strongETagPattern.hasMatch(probeTag)
+          ? probeTag
+          : null;
+      if (strongETag != null) {
+        await validator.save(strongETag);
+      }
       // 文件太小不值得并行 (< 8MB); 段数按每段至少 4MB 收敛
       if (totalSize < 8 * 1024 * 1024) return false;
       final n = connections.clamp(1, (totalSize / (4 * 1024 * 1024)).ceil());
@@ -932,6 +1064,8 @@ class DownloadManager implements IDownloadManager {
         partPath: '$tmpPath.part$i',
         rangeStart: starts[i],
         rangeEnd: bounds[i],
+        totalSize: totalSize,
+        strongETag: strongETag,
         onChunk: (len) {
           received += len;
           episode.totalBytes = received;
@@ -945,13 +1079,21 @@ class DownloadManager implements IDownloadManager {
     }
     // 段失败置停其他段并等全部收尾, 避免标记失败后仍有写入者残留
     // (用户立即重试会双写同一分片)。
+    // [my修复] catchError 处理器必须返回 Future<Null> 的值 (原 return e
+    // 在段失败路径触发 TypeError, 掩盖真实错误 — 首次被集成测试踩中)
     await Future.wait(futures
         .map((f) => f.then((_) => null).catchError((e) {
               partFailed = true;
               firstError ??= e;
-              return e;
+              return null;
             })));
     if (partFailed) {
+      if (firstError is _ParallelResourceChangedException) {
+        // 资源已变: 分片/meta/etag 全部不可信, 清理后由外层重探测
+        await metaFile.delete();
+        await _deletePartFiles(tmpPath, bounds.length);
+        await validator.clear();
+      }
       throw firstError!;
     }
 
@@ -989,6 +1131,8 @@ class DownloadManager implements IDownloadManager {
     }
     await _deletePartFiles(tmpPath, bounds.length);
     await metaFile.delete();
+    // [my修复] 3ae13bfb: 拼接完成后 etag sidecar 使命结束, 随分片一并清理
+    await validator.clear();
     return true;
   }
 
@@ -1000,7 +1144,10 @@ class DownloadManager implements IDownloadManager {
   }
 
   /// 单段下载: 从分片文件当前长度处 Range 续传, 建连/流中断均重试
-  /// (共 3 次; 直连路由存在间歇性重置, 单次失败不代表段不可用)。
+  /// (共 3 次; 直链路由存在间歇性重置, 单次失败不代表段不可用)。
+  /// [my修复] 3ae13bfb: 响应必须为 206 且 Content-Range 与请求偏移一致;
+  /// 续传请求带 If-Range 强校验 — 服务器返回 200 (无视 Range 或资源已变)
+  /// 时抛 _ParallelResourceChangedException, 由任务级弃片重启, 不重试。
   Future<void> _downloadDirectPart({
     required DownloadTask task,
     required String videoUrl,
@@ -1008,6 +1155,8 @@ class DownloadManager implements IDownloadManager {
     required String partPath,
     required int rangeStart,
     required int rangeEnd,
+    required int totalSize,
+    required String? strongETag,
     required void Function(int len) onChunk,
     required void Function() onInterrupt,
     required bool Function() shouldStop,
@@ -1024,13 +1173,48 @@ class DownloadManager implements IDownloadManager {
         var pos = partFile.existsSync() ? await partFile.length() : 0;
         if (rangeStart + pos >= rangeEnd) return; // 本段已完成
         final headers = Map<String, String>.from(httpHeaders)
-          ..['Range'] = 'bytes=${rangeStart + pos}-${rangeEnd - 1}';
+          ..removeWhere((key, _) =>
+              key.toLowerCase() == HttpHeaders.rangeHeader ||
+              key.toLowerCase() == HttpHeaders.acceptEncodingHeader ||
+              key.toLowerCase() == HttpHeaders.ifRangeHeader)
+          ..[HttpHeaders.acceptEncodingHeader] = 'identity'
+          ..[HttpHeaders.rangeHeader] =
+              'bytes=${rangeStart + pos}-${rangeEnd - 1}';
+        if (pos > 0 && strongETag != null) {
+          headers[HttpHeaders.ifRangeHeader] = strongETag;
+        }
         final response = await _http.getStream(
           videoUrl,
           headers: headers,
           receiveTimeout: const Duration(minutes: 10),
           cancelToken: task.cancelToken,
         );
+        if (response.statusCode == HttpStatus.ok) {
+          // 服务器无视 Range, 或 If-Range 校验失败发了整个资源 —
+          // 响应体与本地偏移不可拼接 (上游同款判定)
+          throw const _ParallelResourceChangedException();
+        }
+        if (response.statusCode != HttpStatus.partialContent) {
+          throw HttpException(
+              '服务器返回了意外的下载状态码 ${response.statusCode}');
+        }
+        final range = _readSegmentRange(response.headers, rangeStart + pos);
+        if (range.total != totalSize) {
+          // 探测到的资源与新响应不是同一文件 — 弃片重探测
+          throw const _ParallelResourceChangedException();
+        }
+        if (range.end > rangeEnd - 1) {
+          throw const HttpException('视频分段响应与声明的字节范围不符');
+        }
+        final contentLength = int.tryParse(
+                response.headers.value(Headers.contentLengthHeader) ?? '') ??
+            0;
+        if (contentLength != 0 &&
+            contentLength != range.end - (rangeStart + pos) + 1) {
+          throw const HttpException('视频分段响应与声明的字节范围不符');
+        }
+        final segmentEnd = rangeEnd - (rangeStart + pos); // 本段剩余字节数
+        var written = 0;
         final raf = await partFile
             .open(mode: pos > 0 ? FileMode.append : FileMode.write);
         try {
@@ -1040,7 +1224,13 @@ class DownloadManager implements IDownloadManager {
               onInterrupt();
               return;
             }
+            if (chunk.isEmpty) continue;
+            if (written + chunk.length > segmentEnd) {
+              // 超出段边界 — 响应与请求不一致, 不落盘
+              throw const HttpException('视频分段响应与声明的字节范围不符');
+            }
             await raf.writeFrom(chunk);
+            written += chunk.length;
             onChunk(chunk.length);
           }
         } finally {
@@ -1053,6 +1243,11 @@ class DownloadManager implements IDownloadManager {
                 e.type == NetworkExceptionType.cancel)) {
           onInterrupt();
           return;
+        }
+        // 校验类失败是确定性的, 重试同一请求无意义
+        if (e is _ParallelResourceChangedException ||
+            e is HttpException) {
+          rethrow;
         }
         lastError = e;
         if (attempt == maxAttempts) break;

@@ -46,10 +46,15 @@ class _FakeOps implements WebDavPublishOps {
 
   final List<String> putCalls = [];
 
+  /// [my优化 20261206] 所有远端请求计数（PUT/GET/COPY/MOVE/DELETE/LIST），
+  /// 用于断言"一次发布用了多少个请求"（坚果云按请求数限流）。
+  int requests = 0;
+
   bool _exists(String path) => files.containsKey(path);
 
   @override
   Future<int> putFromFile(String localFilePath, String remotePath) async {
+    requests++;
     putCalls.add(remotePath);
     if (putHook != null) {
       final overridden = putHook!(remotePath);
@@ -61,6 +66,7 @@ class _FakeOps implements WebDavPublishOps {
 
   @override
   Future<WebDavGetResult> getBytes(String remotePath) async {
+    requests++;
     final readNo = (getReadCounts[remotePath] ?? 0) + 1;
     getReadCounts[remotePath] = readNo;
     final plan = getPlans[remotePath];
@@ -77,6 +83,7 @@ class _FakeOps implements WebDavPublishOps {
 
   @override
   Future<int> copyNoOverwrite(String sourcePath, String destinationPath) async {
+    requests++;
     if (copyHook != null) {
       final overridden = copyHook!(sourcePath, destinationPath);
       if (overridden != 0) return overridden;
@@ -90,6 +97,7 @@ class _FakeOps implements WebDavPublishOps {
 
   @override
   Future<int> moveNoOverwrite(String sourcePath, String destinationPath) async {
+    requests++;
     if (moveHook != null) {
       final overridden = moveHook!(sourcePath, destinationPath);
       if (overridden != 0) return overridden;
@@ -104,6 +112,7 @@ class _FakeOps implements WebDavPublishOps {
 
   @override
   Future<int> delete(String remotePath) async {
+    requests++;
     deleteCalls.add(remotePath);
     if (deleteHook?.call(remotePath) ?? false) {
       throw Exception('DELETE failed (injected): $remotePath');
@@ -114,6 +123,7 @@ class _FakeOps implements WebDavPublishOps {
 
   @override
   Future<List<String>> listNames(String parentPath) async {
+    requests++;
     final prefix = parentPath.endsWith('/') ? parentPath : '$parentPath/';
     return files.keys
         .where(
@@ -242,13 +252,14 @@ void main() {
   test('代际比对：恢复点建立后目标被并发篡改 → 放弃覆盖，目标完好', () async {
     await publish(content: 'v1');
     final lockPath = '/kazumiSync/settings.json.lock';
-    // 模拟并发设备：发布序列对目标共 3 次 GET（中断恢复检查 / 恢复点捕获 /
-    // 代际比对）。在第 3 次（代际比对）前改写目标 = 并发方抢先发布。
+    // 模拟并发设备：发布序列对目标共 2 次 GET（存在性+内容合并为一次，
+    // 第 2 次为代际比对）。在第 2 次（代际比对）前改写目标 = 并发方抢先
+    // 发布。[my优化 20261206] 原为 3 次（存在性/内容/代际各一次）。
     var destGets = 0;
     ops.getHook = (path) {
       if (path == '/kazumiSync/settings.json') {
         destGets++;
-        if (destGets == 3) {
+        if (destGets == 2) {
           ops.files['/kazumiSync/settings.json'] = utf8.encode('rival');
         }
       }
@@ -853,6 +864,23 @@ void main() {
         reason: '自己的 staging 已删',
       );
       expect(registry.records, isEmpty);
+    });
+  });
+
+  // [my优化 20261206] 请求数断言（坚果云按请求数限流 600/30min）：
+  // 发布序列合并重复请求后的精确请求数。
+  group('请求数（发布序列优化）', () {
+    test('首次发布（目标不存在）= 14 个请求', () async {
+      await publish(content: 'v1');
+      expect(ops.requests, 14);
+    });
+
+    test('目标已存在时一次发布 = 17 个请求', () async {
+      await publish(content: 'v1');
+      ops.requests = 0;
+      ops.getReadCounts.clear();
+      await publish(content: 'v2');
+      expect(ops.requests, 17);
     });
   });
 

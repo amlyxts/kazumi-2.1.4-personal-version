@@ -113,6 +113,8 @@ class WebDavPublishConfig {
     this.recoveryPointsToKeep = 2,
     this.releaseReadRetries = 3,
     List<Duration>? releaseReadBackoff,
+    this.verifyReadRetries = 2,
+    List<Duration>? verifyReadBackoff,
   }) : _now = now,
        _delay = delay,
        moveRetryBackoff =
@@ -130,7 +132,12 @@ class WebDavPublishConfig {
              Duration(seconds: 1),
              Duration(seconds: 2),
              Duration(seconds: 4),
-           ];
+           ],
+       // [my优化 20261206] 发布中途锁校验的读重试（读失败不再直接判"锁被
+       // 抢"：坚果云暂时性错误会造成误中止并遗留待清理的锁）。
+       verifyReadBackoff =
+           verifyReadBackoff ??
+           const [Duration(seconds: 1), Duration(seconds: 2)];
 
   final String Function() newTxId;
   final DateTime Function()? _now;
@@ -150,6 +157,12 @@ class WebDavPublishConfig {
   /// [my新增 20261206] 释放锁读重试的退避序列（与 [releaseReadRetries]
   /// 对齐；超长时取最后一档）。
   final List<Duration> releaseReadBackoff;
+
+  /// [my优化 20261206] 发布中途锁校验的读重试次数（读失败/异常状态码时）。
+  final int verifyReadRetries;
+
+  /// [my优化 20261206] 发布中途锁校验读重试的退避序列（超长取最后一档）。
+  final List<Duration> verifyReadBackoff;
 
   DateTime now() => _now?.call() ?? DateTime.now();
   Future<void> delay(Duration d) => _delay?.call(d) ?? Future<void>.delayed(d);
@@ -333,12 +346,31 @@ class WebDavRemoteFileCommitter {
       }
 
       try {
-        // 中断恢复：上一次进程在"删除目标后"中断 → 目标缺失但 temp+prev 完整。
-        await _restoreTargetFromRecoveryIfNeeded(
-          destinationPath: destinationPath,
-          parentPath: parentPath,
-          ops: ops,
-        );
+        // [my优化 20261206] 目录列表只取一次：残留扫描、恢复点序号、清理
+        // 共用（原先 3 次 LIST）。失败时为 null，各步骤退回各自 LIST/GET。
+        List<String>? parentNames;
+        try {
+          parentNames = await ops.listNames(parentPath);
+        } catch (_) {
+          parentNames = null;
+        }
+
+        // [my优化 20261206] 目标存在性检查与内容读取合并为一次 GET（原先
+        // "存在性 GET + 内容 GET"各一次）。目标缺失 = 上次发布在"删除目标
+        // 后"中断 → 从恢复点重建旧版，重建后补读一次内容。
+        var destBytes = await _tryGetBytes(destinationPath, ops);
+        if (destBytes == null) {
+          final restored = await _restoreNewestRecoveryPoint(
+            destinationPath: destinationPath,
+            parentPath: parentPath,
+            ops: ops,
+            parentNames: parentNames,
+          );
+          if (restored) {
+            KazumiLogger().i('WebDavPublish: 检测到目标缺失（上次发布中断），已从恢复点重建旧版');
+            destBytes = await _tryGetBytes(destinationPath, ops);
+          }
+        }
 
         // ---- 1+2. 临时件上传 + 回读校验（旧残留一致可复用）----
         final uploaded = await _uploadAndVerifyTemp(
@@ -347,6 +379,7 @@ class WebDavRemoteFileCommitter {
           tempPrefix: tempPrefix,
           scratchDirectory: scratchDirectory,
           ops: ops,
+          parentNames: parentNames,
         );
         if (!uploaded) {
           throw const WebDavPublishException(
@@ -356,14 +389,16 @@ class WebDavRemoteFileCommitter {
         }
 
         // ---- 3+4. 恢复点 + 内容代际比对 ----
-        final destBytes = await _tryGetBytes(destinationPath, ops);
+        String? newPrevPath;
         if (destBytes != null) {
           final prevSeq = await _nextRecoveryPointSeq(
             prevPrefix,
             parentPath,
             ops,
+            parentNames: parentNames,
           );
           final prevPath = '$prevPrefix${_formatSeq(prevSeq)}';
+          newPrevPath = prevPath;
           final copyPrevStatus = await ops.copyNoOverwrite(
             destinationPath,
             prevPath,
@@ -388,12 +423,9 @@ class WebDavRemoteFileCommitter {
               details: {'prev': prevPath},
             );
           }
-          if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
-            throw const WebDavPublishException(
-              WebDavPublishFailureKind.lockConflict,
-              '恢复点创建后发现锁被抢，中止发布',
-            );
-          }
+          // [my优化 20261206] 删掉恢复点创建后这次锁校验：它与"删除目标前"
+          // 那次之间只隔一次代际比对 GET，后者紧邻 DELETE，足以拦截抢锁
+          //（本次发布不删目标，风险窗口不增加）。
           // 代际比对：恢复点建立后再 GET 目标，与恢复点内容比对。
           final destNow = await _tryGetBytes(destinationPath, ops);
           if (destNow == null || !_bytesEqual(destNow, destBytes)) {
@@ -406,7 +438,7 @@ class WebDavRemoteFileCommitter {
           }
         }
 
-        if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
+        if (!await _verifyLockIsOursRetrying(ops, config, lockPath, txId)) {
           throw const WebDavPublishException(
             WebDavPublishFailureKind.lockConflict,
             '删除目标前发现锁被抢，中止发布',
@@ -438,7 +470,7 @@ class WebDavRemoteFileCommitter {
             details: {'temp': tempPath, 'attemptBackoff': backoff.toString()},
           );
           await config.delay(backoff);
-          if (!await _verifyLockIsOurs(lockPath, txId, ops)) {
+          if (!await _verifyLockIsOursRetrying(ops, config, lockPath, txId)) {
             throw const WebDavPublishException(
               WebDavPublishFailureKind.lockConflict,
               'MOVE 重试期间锁被抢，中止发布',
@@ -460,7 +492,12 @@ class WebDavRemoteFileCommitter {
           // [my修复 F1b] 重建含 DELETE（恢复点覆盖语义）——执行前必须确认
           // 锁仍归我；锁被抢时不触碰目标（可能是抢锁方正在写的内容），
           // temp 保留可人工恢复。
-          final lockStillOurs = await _verifyLockIsOurs(lockPath, txId, ops);
+          final lockStillOurs = await _verifyLockIsOursRetrying(
+            ops,
+            config,
+            lockPath,
+            txId,
+          );
           var restored = false;
           if (lockStillOurs) {
             restored = await _restoreNewestRecoveryPoint(
@@ -488,6 +525,12 @@ class WebDavRemoteFileCommitter {
           tempPrefix: tempPrefix,
           prevPrefix: prevPrefix,
           stagingPrefix: '$destinationPath.lock.staging.$deviceId.',
+          // 成功路径上临时件已被 MOVE 成目标，不必再 DELETE（省一个请求）；
+          // 失败路径不会走到清理。
+          tempPath: null,
+          stagingPath: stagingPath,
+          newPrevPath: newPrevPath,
+          parentNames: parentNames,
           keepPrev: config.recoveryPointsToKeep,
           ops: ops,
         );
@@ -744,6 +787,49 @@ class WebDavRemoteFileCommitter {
     return claim != null && claim['txId'] == txId;
   }
 
+  /// [my优化 20261206] 发布中途的锁归属校验：读失败/异常状态码时按
+  /// [WebDavPublishConfig.verifyReadRetries] 重试，只有读到内容且 txId
+  /// 不符才判"锁被抢"；重试耗尽仍无法确认 → 抛 lockConflict（带明确
+  /// 文案），由调用方按现有语义中止发布。
+  ///
+  /// 原实现把一次读失败直接当成"锁被抢"：坚果云暂时性错误会误中止发布，
+  /// 并因释放阶段同样读失败留下待清理的锁（2026-12-06 21:55 实测）。
+  Future<bool> _verifyLockIsOursRetrying(
+    WebDavPublishOps ops,
+    WebDavPublishConfig config,
+    String lockPath,
+    String txId,
+  ) async {
+    for (var attempt = 0; attempt <= config.verifyReadRetries; attempt++) {
+      WebDavGetResult read;
+      try {
+        read = await ops.getBytes(lockPath);
+      } catch (_) {
+        read = const WebDavGetResult(0, null);
+      }
+      if (read.statusCode == 200) {
+        final claim = _parseLockClaimBytes(read.bytes);
+        if (claim != null) return claim['txId']?.toString() == txId;
+        // 200 但内容不可解析 → 无法确认，走重试。
+      } else if (read.statusCode == 404) {
+        return false; // 锁已不存在：明确非我方持有
+      }
+      if (attempt < config.verifyReadRetries) {
+        final backoff =
+            config.verifyReadBackoff[attempt.clamp(
+              0,
+              config.verifyReadBackoff.length - 1,
+            )];
+        await config.delay(backoff);
+      }
+    }
+    throw WebDavPublishException(
+      WebDavPublishFailureKind.lockConflict,
+      '无法确认发布锁归属（连续读取失败，服务端错误或网络不稳），已中止发布',
+      details: {'lock': lockPath, 'txId': txId},
+    );
+  }
+
   Future<Map<String, dynamic>?> _readLockClaim(
     String lockPath,
     WebDavPublishOps ops,
@@ -773,19 +859,26 @@ class WebDavRemoteFileCommitter {
     required String tempPrefix,
     required Directory scratchDirectory,
     required WebDavPublishOps ops,
+    List<String>? parentNames,
   }) async {
     final localBytes = await File(sourceFilePath).readAsBytes();
     // 中断恢复：检查本设备旧临时件残留。
     final parentPath = _parentOf(tempPath);
+    // [my优化 20261206] 复用发布开始的目录列表；列表不可用时才现场 LIST。
+    List<String>? names = parentNames;
+    if (names == null) {
+      try {
+        names = await ops.listNames(parentPath);
+      } catch (_) {}
+    }
     final staleTemps = <String>[];
-    try {
-      for (final name in await ops.listNames(parentPath)) {
-        if (name.startsWith(_nameOf(tempPrefix)) &&
-            (name.length > _nameOf(tempPrefix).length)) {
-          staleTemps.add('$parentPath/$name');
-        }
+    for (final name in names ?? const <String>[]) {
+      if (name.startsWith(_nameOf(tempPrefix)) &&
+          (name.length > _nameOf(tempPrefix).length)) {
+        staleTemps.add('$parentPath/$name');
       }
-    } catch (_) {}
+    }
+    var stagingReused = false;
     for (final stale in staleTemps) {
       final staleBytes = await _tryGetBytes(stale, ops);
       if (staleBytes != null && _bytesEqual(staleBytes, localBytes)) {
@@ -794,11 +887,15 @@ class WebDavRemoteFileCommitter {
         if (stale != tempPath) {
           // 旧 txId 的临时件 → MOVE 到本次 txId 的临时名（同目录，目标不存在）。
           final st = await ops.moveNoOverwrite(stale, tempPath);
-          if (st != 201 && st != 204) {
+          if (st == 201 || st == 204) {
+            stagingReused = true;
+          } else {
             try {
               await ops.delete(stale);
             } catch (_) {}
           }
+        } else {
+          stagingReused = true; // stale 本身就叫 tempPath
         }
       } else {
         try {
@@ -808,13 +905,21 @@ class WebDavRemoteFileCommitter {
     }
 
     // 若复用后 temp 已存在且一致则跳过上传。
-    final existing = await _tryGetBytes(tempPath, ops);
-    if (existing != null && _bytesEqual(existing, localBytes)) {
-      return true;
+    // [my优化 20261206] 有目录列表、列表中无本次临时件名、也没把残留件
+    // MOVE 过来时，省掉这次 GET（常态 404，纯属多余）。
+    final tempName = _nameOf(tempPath);
+    final tempMayExist =
+        names == null || names.contains(tempName) || stagingReused;
+    if (tempMayExist) {
+      final existing = await _tryGetBytes(tempPath, ops);
+      if (existing != null && _bytesEqual(existing, localBytes)) {
+        return true;
+      }
+      // 仅当临时件可能已存在（内容不同）时才需要先删再传。
+      try {
+        await ops.delete(tempPath);
+      } catch (_) {}
     }
-    try {
-      await ops.delete(tempPath);
-    } catch (_) {}
     final status = await ops.putFromFile(sourceFilePath, tempPath);
     if (status != 201 && status != 204) {
       KazumiLogger().w('WebDavPublish: 临时件上传失败 status=$status');
@@ -825,38 +930,25 @@ class WebDavRemoteFileCommitter {
     return readBack != null && _bytesEqual(readBack, localBytes);
   }
 
-  /// 中断恢复：目标缺失但存在恢复点 → 先 COPY 最新恢复点重建旧版。
-  Future<void> _restoreTargetFromRecoveryIfNeeded({
-    required String destinationPath,
-    required String parentPath,
-    required WebDavPublishOps ops,
-  }) async {
-    final existing = await _tryGetBytes(destinationPath, ops);
-    if (existing != null) return;
-    final restored = await _restoreNewestRecoveryPoint(
-      destinationPath: destinationPath,
-      parentPath: parentPath,
-      ops: ops,
-    );
-    if (restored) {
-      KazumiLogger().i('WebDavPublish: 检测到目标缺失（上次发布中断），已从恢复点重建旧版');
-    }
-  }
-
   /// 从最新恢复点（跨设备全取、序号降序）重建目标。返回是否成功。
   Future<bool> _restoreNewestRecoveryPoint({
     required String destinationPath,
     required String parentPath,
     required WebDavPublishOps ops,
+    List<String>? parentNames,
   }) async {
     final destName = _nameOf(destinationPath);
     final candidates = <_PrevCandidate>[];
-    try {
-      for (final name in await ops.listNames(parentPath)) {
-        final parsed = _parsePrevName(name, destName);
-        if (parsed != null) candidates.add(parsed);
-      }
-    } catch (_) {}
+    List<String>? names = parentNames;
+    if (names == null) {
+      try {
+        names = await ops.listNames(parentPath);
+      } catch (_) {}
+    }
+    for (final name in names ?? const <String>[]) {
+      final parsed = _parsePrevName(name, destName);
+      if (parsed != null) candidates.add(parsed);
+    }
     if (candidates.isEmpty) return false;
     candidates.sort((a, b) {
       final bySeq = b.seq.compareTo(a.seq);
@@ -881,21 +973,26 @@ class WebDavRemoteFileCommitter {
   Future<int> _nextRecoveryPointSeq(
     String prevPrefix,
     String parentPath,
-    WebDavPublishOps ops,
-  ) async {
+    WebDavPublishOps ops, {
+    List<String>? parentNames,
+  }) async {
     var maxSeq = 0;
     final destName = _nameOf(prevPrefix);
     // prevPrefix 的文件名部分形如 "settings.json.prev.DEVICE."，
     // 匹配同名前缀的现有恢复点取最大序号 + 1（本设备前缀独立递增）。
     final namePrefix = destName;
-    try {
-      for (final name in await ops.listNames(parentPath)) {
-        if (!name.startsWith(namePrefix)) continue;
-        final tail = name.substring(namePrefix.length);
-        final seq = int.tryParse(tail);
-        if (seq != null && seq > maxSeq) maxSeq = seq;
-      }
-    } catch (_) {}
+    List<String>? names = parentNames;
+    if (names == null) {
+      try {
+        names = await ops.listNames(parentPath);
+      } catch (_) {}
+    }
+    for (final name in names ?? const <String>[]) {
+      if (!name.startsWith(namePrefix)) continue;
+      final tail = name.substring(namePrefix.length);
+      final seq = int.tryParse(tail);
+      if (seq != null && seq > maxSeq) maxSeq = seq;
+    }
     return maxSeq + 1;
   }
 
@@ -905,32 +1002,50 @@ class WebDavRemoteFileCommitter {
     required String tempPrefix,
     required String prevPrefix,
     required String stagingPrefix,
+    required String? tempPath,
+    required String stagingPath,
+    required String? newPrevPath,
+    required List<String>? parentNames,
     required int keepPrev,
     required WebDavPublishOps ops,
   }) async {
-    List<String> names;
-    try {
-      names = await ops.listNames(parentPath);
-    } catch (_) {
-      return;
+    // [my优化 20261206] 复用发布开始时取的目录列表（原先清理阶段再 LIST
+    // 一次）；本次发布新建的临时件/暂存声明/恢复点不在列表里，按已知名
+    // 直接删。列表取不到时退回现场 LIST（失败则放弃清理）。
+    List<String>? names = parentNames;
+    if (names == null) {
+      try {
+        names = await ops.listNames(parentPath);
+      } catch (_) {
+        return;
+      }
     }
     final tempNamePrefix = _nameOf(tempPrefix);
     final prevNamePrefix = _nameOf(prevPrefix);
     final stagingNamePrefix = _nameOf(stagingPrefix);
     final prevSeqs = <int, String>{};
+    final knownOwn = <String>{stagingPath, ?tempPath};
     for (final name in names) {
       // 只清理本设备前缀的文件，不碰其他设备的。
       if (name.startsWith(tempNamePrefix) ||
           name.startsWith(stagingNamePrefix)) {
-        try {
-          await ops.delete('$parentPath/$name');
-        } catch (_) {}
+        knownOwn.add('$parentPath/$name');
         continue;
       }
       if (name.startsWith(prevNamePrefix)) {
         final seq = int.tryParse(name.substring(prevNamePrefix.length));
         if (seq != null) prevSeqs[seq] = name;
       }
+    }
+    if (newPrevPath != null) {
+      final newName = _nameOf(newPrevPath);
+      final newSeq = int.tryParse(newName.substring(prevNamePrefix.length));
+      if (newSeq != null) prevSeqs[newSeq] = newName;
+    }
+    for (final path in knownOwn) {
+      try {
+        await ops.delete(path);
+      } catch (_) {}
     }
     // 恢复点按序号降序保留最新 [keepPrev] 份，删第 N+1 份起。
     final sortedSeqs = prevSeqs.keys.toList()..sort((a, b) => b.compareTo(a));

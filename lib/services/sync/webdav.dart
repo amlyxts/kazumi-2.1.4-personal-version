@@ -24,6 +24,89 @@ import 'package:kazumi/utils/async_single_flight.dart';
 
 /// [my新增 20261206] 最近一次发布失败记录（任何失败类型都记），供设置页
 /// "最近同步状态"只读展示；该目标发布成功后清除。
+/// [my优化 20261206] 收藏条目内容指纹（覆盖全部 Hive 持久化字段），用于
+/// "内容无变化则跳过发布"。非持久化字段（metaTags/interest/nsfwFlag）不
+/// 参与比较——云端同样不携带它们。map 字段按键排序，避免序列化顺序造成
+/// 假差异。
+@visibleForTesting
+String collectibleFingerprint(CollectedBangumi entry) {
+  final item = entry.bangumiItem;
+  final images = {
+    for (final key in (item.images.keys.toList()..sort()))
+      key: item.images[key],
+  };
+  final tags = [
+    for (final tag in item.tags)
+      {'name': tag.name, 'count': tag.count, 'totalCount': tag.totalCount},
+  ]..sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
+  final alias = item.alias.toList()..sort();
+  final assoc = entry.bgmAssoc == null
+      ? null
+      : {
+          for (final key in (entry.bgmAssoc!.keys.toList()..sort()))
+            key: entry.bgmAssoc![key],
+        };
+  return jsonEncode({
+    'id': item.id,
+    'type': item.type,
+    'name': item.name,
+    'nameCn': item.nameCn,
+    'summary': item.summary,
+    'airDate': item.airDate,
+    'airWeekday': item.airWeekday,
+    'rank': item.rank,
+    'images': images,
+    'tags': tags,
+    'alias': alias,
+    'ratingScore': item.ratingScore,
+    'votes': item.votes,
+    'votesCount': item.votesCount,
+    'info': item.info,
+    'collectType': entry.type,
+    'section': entry.section,
+    'time': entry.time.millisecondsSinceEpoch,
+    'bgmAssoc': assoc,
+  });
+}
+
+/// [my优化 20261206] 变更记录指纹（覆盖全部 Hive 字段）。
+@visibleForTesting
+String collectChangeFingerprint(CollectedBangumiChange change) => jsonEncode({
+  'id': change.id,
+  'bangumiID': change.bangumiID,
+  'action': change.action,
+  'type': change.type,
+  'timestamp': change.timestamp,
+});
+
+@visibleForTesting
+bool collectiblesEquivalent(
+  List<CollectedBangumi> a,
+  List<CollectedBangumi> b,
+) {
+  if (a.length != b.length) return false;
+  final fa = a.map(collectibleFingerprint).toList()..sort();
+  final fb = b.map(collectibleFingerprint).toList()..sort();
+  for (var i = 0; i < fa.length; i++) {
+    if (fa[i] != fb[i]) return false;
+  }
+  return true;
+}
+
+@visibleForTesting
+bool collectChangesEquivalent(
+  List<CollectedBangumiChange> a,
+  List<CollectedBangumiChange> b,
+) {
+  if (a.length != b.length) return false;
+  final fa = a.map(collectChangeFingerprint).toList()..sort();
+  final fb = b.map(collectChangeFingerprint).toList()..sort();
+  for (var i = 0; i < fa.length; i++) {
+    if (fa[i] != fb[i]) return false;
+  }
+  return true;
+}
+
 class WebDavPublishFailureRecord {
   const WebDavPublishFailureRecord({
     required this.targetPath,
@@ -681,9 +764,24 @@ class WebDav {
         }
         await GStorage.collectibles.flush();
         await GStorage.collectChanges.flush();
-        await _updateBox('collectibles');
+        // [my优化 20261206] 同为"无变化跳过发布"（见 _syncCollectibles）。
+        if (collectiblesEquivalent(
+          GStorage.collectibles.values.toList(),
+          remoteCollectibles,
+        )) {
+          KazumiLogger().i('WebDav: 修复后收藏快照无变化，跳过发布');
+        } else {
+          await _updateBox('collectibles');
+        }
         if (GStorage.collectChanges.isNotEmpty) {
-          await _updateBox('collectchanges');
+          if (collectChangesEquivalent(
+            GStorage.collectChanges.values.toList(),
+            remoteChanges,
+          )) {
+            KazumiLogger().i('WebDav: 修复后变更日志无变化，跳过发布');
+          } else {
+            await _updateBox('collectchanges');
+          }
         }
         KazumiLogger().i(
           'WebDav: repaired ${repaired.length} misplaced collect sections',
@@ -718,11 +816,13 @@ class WebDav {
     }
 
     final scratch = await webDavLocalTempDirectory.createTemp('collect-sync-');
+    var remoteCollectibles = const <CollectedBangumi>[];
+    var remoteChanges = const <CollectedBangumiChange>[];
     try {
-      final remoteCollectibles = collectiblesExists
+      remoteCollectibles = collectiblesExists
           ? await _readRemoteCollectibles(scratch)
           : const <CollectedBangumi>[];
-      final remoteChanges = changesExists
+      remoteChanges = changesExists
           ? await _readRemoteCollectChanges(scratch)
           : const <CollectedBangumiChange>[];
       if (remoteChanges.isNotEmpty || remoteCollectibles.isNotEmpty) {
@@ -739,9 +839,25 @@ class WebDav {
         await scratch.delete(recursive: true);
       } catch (_) {}
     }
-    await _updateBox('collectibles');
+    // [my优化 20261206] 内容无变化则跳过发布：一次"空同步"（重复点同步）
+    // 从 ~34 个请求（两次发布）降到只读。坚果云限额按请求数计（600/30min）。
+    if (collectiblesEquivalent(
+      GStorage.collectibles.values.toList(),
+      remoteCollectibles,
+    )) {
+      KazumiLogger().i('WebDav: 收藏快照无变化，跳过发布');
+    } else {
+      await _updateBox('collectibles');
+    }
     if (GStorage.collectChanges.isNotEmpty) {
-      await _updateBox('collectchanges');
+      if (collectChangesEquivalent(
+        GStorage.collectChanges.values.toList(),
+        remoteChanges,
+      )) {
+        KazumiLogger().i('WebDav: 收藏变更日志无变化，跳过发布');
+      } else {
+        await _updateBox('collectchanges');
+      }
     }
   }
 

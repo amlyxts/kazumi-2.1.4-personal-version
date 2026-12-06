@@ -56,29 +56,36 @@ class BgmWebService {
     // captcha_challenge_field (缺 = "验证码错误"), 每次登录都必须取图。
     for (var attempt = 1; attempt <= 5; attempt++) {
       // 1) GET /login: formhash + 会话 cookie
-      final lr = await _curlRequest('GET', 'https://bgm.tv/login',
-          cookie: cookieHeader());
+      final lr = await _curlRequest(
+        'GET',
+        'https://bgm.tv/login',
+        cookie: cookieHeader(),
+      );
       eat(lr.setCookies);
-      final formhash = RegExp(r'name="formhash"[^>]*value="([^"]*)"')
-              .firstMatch(lr.body)
-              ?.group(1) ??
+      final formhash =
+          RegExp(
+            r'name="formhash"[^>]*value="([^"]*)"',
+          ).firstMatch(lr.body)?.group(1) ??
           '';
       if (formhash.isEmpty) {
         throw Exception(
-            'bgm 登录失败: 登录页不可达 (HTTP ${lr.statusCode}, 疑似限流, 请稍后再试)');
+          'bgm 登录失败: 登录页不可达 (HTTP ${lr.statusCode}, 疑似限流, 请稍后再试)',
+        );
       }
       // 2) 取验证码图 → OCR (每轮新图)
       final captchaUrl =
           'https://bgm.tv/signup/captcha?${DateTime.now().millisecondsSinceEpoch}';
       final ir = await _curlRequest('GET', captchaUrl, cookie: cookieHeader());
       KazumiLogger().i(
-          'BgmLogin: captcha HTTP ${ir.statusCode} ${ir.bytes.length}B');
+        'BgmLogin: captcha HTTP ${ir.statusCode} ${ir.bytes.length}B',
+      );
       if (ir.statusCode != 200 || ir.bytes.isEmpty) {
         throw Exception('bgm 登录失败: 验证码获取失败 (HTTP ${ir.statusCode})');
       }
       final captchaAnswer = await CaptchaOcrService.solve(ir.bytes);
       KazumiLogger().i(
-          'BgmLogin: OCR result=${captchaAnswer == null ? "null" : captchaAnswer}');
+        'BgmLogin: OCR result=${captchaAnswer == null ? "null" : captchaAnswer}',
+      );
       if (captchaAnswer == null || captchaAnswer.trim().isEmpty) {
         throw Exception('bgm 登录失败: 验证码识别失败 (检查 OCR 渠道配置)');
       }
@@ -93,8 +100,12 @@ class BgmWebService {
         'cookietime': '2592000',
         'loginsubmit': '登录',
       };
-      final pr = await _curlRequest('POST', 'https://bgm.tv/FollowTheRabbit',
-          cookie: cookieHeader(), formFields: fields);
+      final pr = await _curlRequest(
+        'POST',
+        'https://bgm.tv/FollowTheRabbit',
+        cookie: cookieHeader(),
+        formFields: fields,
+      );
       eat(pr.setCookies);
       // 成功 = 302 (且 Set-Cookie 发了记忆登录态)
       if (pr.statusCode == 302 &&
@@ -103,14 +114,15 @@ class BgmWebService {
         return cookieHeader();
       }
       final errText = RegExp(
-              r'(验证码错误|密码错误|邮箱或密码|账号不存在|过于频繁|已停用|已删除)[^<]{0,40}')
-          .firstMatch(pr.body)
-          ?.group(0);
+        r'(验证码错误|密码错误|邮箱或密码|账号不存在|过于频繁|已停用|已删除)[^<]{0,40}',
+      ).firstMatch(pr.body)?.group(0);
       KazumiLogger().w(
-          'BgmLogin: attempt $attempt failed (HTTP ${pr.statusCode}) err=$errText');
+        'BgmLogin: attempt $attempt failed (HTTP ${pr.statusCode}) err=$errText',
+      );
     }
     throw Exception(
-        'bgm 登录失败: 5 次尝试后仍未成功 (bgm 对非浏览器指纹强制验证码; 请改用手动贴 cookie: F12 → 网络 → 复制 Cookie 头)');
+      'bgm 登录失败: 5 次尝试后仍未成功 (bgm 对非浏览器指纹强制验证码; 请改用手动贴 cookie: F12 → 网络 → 复制 Cookie 头)',
+    );
   }
 
   /// [my新增] webview 取页通道支持平台 — bgm 搜索共享登录态走此通道
@@ -133,8 +145,9 @@ class BgmWebService {
       } catch (_) {}
     }
     final email = GStorage.getSetting(SettingsKeys.bgmAccountEmail).trim();
-    final password =
-        GStorage.getSetting(SettingsKeys.bgmAccountPassword).trim();
+    final password = GStorage.getSetting(
+      SettingsKeys.bgmAccountPassword,
+    ).trim();
     if (email.isEmpty || password.isEmpty) {
       throw Exception('bgm 网页 cookie 缺失且未配置自动登录账号');
     }
@@ -152,8 +165,7 @@ class BgmWebService {
   }
 
   static String get _cookie =>
-      _cookieOverride ??
-      GStorage.getSetting(SettingsKeys.bgmWebCookie).trim();
+      _cookieOverride ?? GStorage.getSetting(SettingsKeys.bgmWebCookie).trim();
 
   // —— [my新增] curl 传输层 — bgm 边缘按 TLS/HTTP 指纹拦 dart 栈
   // (实测同 UA/代理/参数: dart HttpClient 400, 系统 curl 200; 与
@@ -163,36 +175,43 @@ class BgmWebService {
   // [my修复 F17+F18 20261128] curl 可执行解析走 PATH 化共享判定 (POSIX
   // 恢复可用——原 System32 硬编码使 Linux/macOS 恒报 curl.exe 不可用),
   // 执行/响应解析收口统一 runCurl (Clash 代理缺省/UA/表单 POST/超时不变)。
-  static Future<_BgmCurlResponse> _curlRequest(String method, String url,
-      {String cookie = '',
-      bool followRedirects = false,
-      Map<String, String>? formFields}) async {
+  static Future<_BgmCurlResponse> _curlRequest(
+    String method,
+    String url, {
+    String cookie = '',
+    bool followRedirects = false,
+    Map<String, String>? formFields,
+  }) async {
     // 代理语义与原 dart 栈一致: 默认走 Clash, KAZUMI_NO_CLASH=1 直连
     final proxyArgs = Platform.environment['KAZUMI_NO_CLASH'] == '1'
         ? const <String>[]
         : const ['--proxy', 'http://127.0.0.1:7897'];
-    final r = await runCurl(CurlHttpRequest(
-      url: url,
-      method: method,
-      cookie: cookie,
-      userAgent:
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
-      body: method == 'POST'
-          ? (formFields ?? const {}).entries
-              .map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}')
-              .join('&')
-          : null,
-      contentType:
-          method == 'POST' ? 'application/x-www-form-urlencoded' : null,
-      followRedirects: followRedirects,
-      maxTimeSeconds: 25,
-      proxyArgs: proxyArgs,
-    ));
+    final r = await runCurl(
+      CurlHttpRequest(
+        url: url,
+        method: method,
+        cookie: cookie,
+        userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+        body: method == 'POST'
+            ? (formFields ?? const {}).entries
+                  .map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}')
+                  .join('&')
+            : null,
+        contentType: method == 'POST'
+            ? 'application/x-www-form-urlencoded'
+            : null,
+        followRedirects: followRedirects,
+        maxTimeSeconds: 25,
+        proxyArgs: proxyArgs,
+      ),
+    );
     if (r.exitCode != 0) {
       throw Exception('curl 传输失败 (exit ${r.exitCode})');
     }
     KazumiLogger().i(
-        'BgmCurl: $method ${Uri.parse(url).host}${Uri.parse(url).path} -> ${r.statusCode}, ${r.bodyBytes.length}B, redirects=${followRedirects ? "on" : "off"}, loc=${r.location ?? "-"}');
+      'BgmCurl: $method ${Uri.parse(url).host}${Uri.parse(url).path} -> ${r.statusCode}, ${r.bodyBytes.length}B, redirects=${followRedirects ? "on" : "off"}, loc=${r.location ?? "-"}',
+    );
     return _BgmCurlResponse(
       statusCode: r.statusCode,
       setCookies: r.setCookies,
@@ -234,10 +253,12 @@ class BgmWebService {
       final idx = raw.indexOf(sep);
       if (idx > 0) {
         add(raw.substring(0, idx));
-        add(raw
-            .substring(idx + sep.length)
-            .replaceAll(RegExp('[～〜~]'), '')
-            .trim());
+        add(
+          raw
+              .substring(idx + sep.length)
+              .replaceAll(RegExp('[～〜~]'), '')
+              .trim(),
+        );
         break;
       }
     }
@@ -261,8 +282,10 @@ class BgmWebService {
     return merged.values.toList();
   }
 
-  static Future<List<BgmWebSubject>> search(String keyword,
-      {String? cookieOverride}) async {
+  static Future<List<BgmWebSubject>> search(
+    String keyword, {
+    String? cookieOverride,
+  }) async {
     keyword = cleanSearchTitle(keyword);
     final encoded = Uri.encodeComponent(keyword);
     final url = 'https://bgm.tv/subject_search/$encoded?cat=2';
@@ -270,11 +293,9 @@ class BgmWebService {
     if (webviewFetchSupported) {
       try {
         html = await WebviewPageFetchService.instance.fetchHtml(url);
-        KazumiLogger().i(
-            'BgmWeb: webview fetch ok -> ${html.length}B');
+        KazumiLogger().i('BgmWeb: webview fetch ok -> ${html.length}B');
       } catch (e) {
-        KazumiLogger().w(
-            'BgmWeb: webview fetch FAILED $url', error: e);
+        KazumiLogger().w('BgmWeb: webview fetch FAILED $url', error: e);
         rethrow;
       }
     } else {
@@ -282,23 +303,29 @@ class BgmWebService {
       if (cookie.isEmpty) {
         throw Exception('bgm 网页 cookie 未配置 (设置→里番收藏→bgm 关联设置)');
       }
-      final rs = await _curlRequest('GET', url,
-          cookie: cookie, followRedirects: true);
+      final rs = await _curlRequest(
+        'GET',
+        url,
+        cookie: cookie,
+        followRedirects: true,
+      );
       html = rs.body;
     }
 
     KazumiLogger().i(
-        'BgmWeb: parse ${html.length}B, containsItem=${html.contains('id="item_')}, containsLi=${html.contains('<li')}');
+      'BgmWeb: parse ${html.length}B, containsItem=${html.contains('id="item_')}, containsLi=${html.contains('<li')}',
+    );
     // 单结果重定向: 最终落在条目页 (无 item 块, 有 nameSingle)
     if (!html.contains('id="item_')) {
-      final single =
-          RegExp(r'class="nameSingle"[^>]*>.*?href="/subject/(\d+)"', dotAll: true)
-              .firstMatch(html);
+      final single = RegExp(
+        r'class="nameSingle"[^>]*>.*?href="/subject/(\d+)"',
+        dotAll: true,
+      ).firstMatch(html);
       if (single != null) {
         final name =
             RegExp(r'<h1[^>]*title="([^"]*)"').firstMatch(html)?.group(1) ??
-                RegExp(r'<h1[^>]*>([^<]+)</h1>').firstMatch(html)?.group(1) ??
-                '';
+            RegExp(r'<h1[^>]*>([^<]+)</h1>').firstMatch(html)?.group(1) ??
+            '';
         return [BgmWebSubject(id: int.parse(single.group(1)!), name: name)];
       }
       return const [];
@@ -306,8 +333,7 @@ class BgmWebService {
 
     // 多结果: 逐个 item 块解析
     final out = <BgmWebSubject>[];
-    final itemSpans =
-        RegExp(r'<li id="item_(\d+)"').allMatches(html).toList();
+    final itemSpans = RegExp(r'<li id="item_(\d+)"').allMatches(html).toList();
     for (var i = 0; i < itemSpans.length; i++) {
       final start = itemSpans[i].end;
       final end = i + 1 < itemSpans.length
@@ -321,8 +347,8 @@ class BgmWebService {
       // 搜索线自上线从未真正工作过)
       var title = '';
       for (final a in RegExp(
-              r'<a[^>]*href="/subject/\d+"[^>]*>([^<]{2,120})</a>')
-          .allMatches(block)) {
+        r'<a[^>]*href="/subject/\d+"[^>]*>([^<]{2,120})</a>',
+      ).allMatches(block)) {
         final t = a.group(1)!.trim();
         if (t.isNotEmpty) {
           title = t;
@@ -330,12 +356,13 @@ class BgmWebService {
         }
       }
       if (title.isEmpty) {
-        title = RegExp(r'<a[^>]*href="/subject/\d+"[^>]*title="([^"]*)"')
-                .firstMatch(block)
-                ?.group(1) ??
-            RegExp(r'<h3[^>]*>\s*<a[^>]*>([^<]+)</a>')
-                .firstMatch(block)
-                ?.group(1) ??
+        title =
+            RegExp(
+              r'<a[^>]*href="/subject/\d+"[^>]*title="([^"]*)"',
+            ).firstMatch(block)?.group(1) ??
+            RegExp(
+              r'<h3[^>]*>\s*<a[^>]*>([^<]+)</a>',
+            ).firstMatch(block)?.group(1) ??
             '';
       }
       if (title.trim().isEmpty) continue;
@@ -350,30 +377,68 @@ class BgmWebService {
   /// interest/update?gh= 参数提取。返回是否成功。
   static Future<bool> removeSubjectCollectWeb(int subjectId) async {
     try {
-      final html = await WebviewPageFetchService.instance
-          .fetchHtml('https://bgm.tv/subject/$subjectId');
-      final gh = RegExp(r'interest/update\?gh=([0-9a-f]+)')
-              .firstMatch(html)
-              ?.group(1) ??
-          RegExp(r'name="formhash"[^>]*value="([0-9a-f]+)"')
-              .firstMatch(html)
-              ?.group(1);
+      final html = await WebviewPageFetchService.instance.fetchHtml(
+        'https://bgm.tv/subject/$subjectId',
+      );
+      final gh =
+          RegExp(
+            r'interest/update\?gh=([0-9a-f]+)',
+          ).firstMatch(html)?.group(1) ??
+          RegExp(
+            r'name="formhash"[^>]*value="([0-9a-f]+)"',
+          ).firstMatch(html)?.group(1);
       if (gh == null || gh.isEmpty) {
         KazumiLogger().w('BgmRemove: gh 提取失败 (subject $subjectId)');
         return false;
       }
       final after = await WebviewPageFetchService.instance.fetchHtml(
-          'https://bgm.tv/subject/$subjectId/remove?gh=$gh');
+        'https://bgm.tv/subject/$subjectId/remove?gh=$gh',
+      );
       // 校验: 已收藏态的收藏框含"修改"内联窗链接; 移除后消失
       final stillCollected =
           after.contains('#TB_inline') && after.contains('修改');
       KazumiLogger().i(
-          'BgmRemove: subject $subjectId remove done, stillCollected=$stillCollected');
+        'BgmRemove: subject $subjectId remove done, stillCollected=$stillCollected',
+      );
       return !stillCollected;
     } catch (e) {
       KazumiLogger().w('BgmRemove: remove failed', error: e);
       return false;
     }
+  }
+
+  // —— 登录凭据工具 ——
+
+  /// [my新增 20261206] 从 cookie 串提取 chii_auth 的有效值（不存在或
+  /// deleted → null）。cookie 串形态与 WebView2 getCookies 输出一致
+  /// （`name=value; name=value`）。
+  ///
+  /// 自 BgmLoginWebviewPage 移入服务层：登录页的自动抓取判定与“bgm 网页
+  /// 登录”页的状态展示共用同一实现。
+  static String? chiiAuthValue(String cookies) {
+    for (final part in cookies.split(';')) {
+      final seg = part.trim();
+      final eq = seg.indexOf('=');
+      if (eq <= 0) continue;
+      if (seg.substring(0, eq).trim() != 'chii_auth') continue;
+      final value = seg.substring(eq + 1).trim();
+      if (value.isEmpty || value == 'deleted') return null;
+      return value;
+    }
+    return null;
+  }
+
+  /// [my新增 20261206] 是否应当自动抓取：当前 chii_auth 存在且与进入登录
+  /// 页时的基线不同（= 用户真的重新登录过）。
+  ///
+  /// 只判断“存在”会让残留的失效旧凭据触发误判：登录页一闪即退、存回的
+  /// 仍是旧 cookie（2026-12-06 实测）。
+  static bool shouldAutoCaptureChiiAuth({
+    required String? baseline,
+    required String cookies,
+  }) {
+    final current = chiiAuthValue(cookies);
+    return current != null && current != baseline;
   }
 
   // —— 里番 bgm 关联映射 (JSON 持久: 收藏键 → 元数据) ——
@@ -408,13 +473,15 @@ class BgmWebService {
   /// 纯预留: 已关联管理页/合并逻辑不读; 旧条目缺省读 '' 兼容。
   /// [my新增] 双写: 映射值同步落到存活收藏条目身上 (bgmAssoc 字段,
   /// 随 WebDAV 快照/重收藏/换设备走), 读取侧 assocFor 双源兜底。
-  static void associate(String collectKey,
-      {required int bgmId,
-      required String nameCn,
-      required String name,
-      required double score,
-      required String coverUrl,
-      String srcTitle = ''}) {
+  static void associate(
+    String collectKey, {
+    required int bgmId,
+    required String nameCn,
+    required String name,
+    required double score,
+    required String coverUrl,
+    String srcTitle = '',
+  }) {
     final m = loadMap();
     final value = {
       'bgmId': bgmId,
@@ -480,21 +547,27 @@ class BgmWebService {
   /// 展示名: 中文名优先, 空则回退日文原名 (fallback 兜底占位)。
   static String mapName(Map<String, dynamic> v, {String fallback = ''}) =>
       ((v['nameCn'] as String?) ?? '').isNotEmpty
-          ? v['nameCn'] as String
-          : (v['name'] as String? ?? fallback);
+      ? v['nameCn'] as String
+      : (v['name'] as String? ?? fallback);
 
   /// [my重构] 认证详情 → 关联入库收口 — 源直连收藏流/自动匹配/手动确认
   /// 三处调用点重复的字段拼装统一走此帮手。bgmId 显式传参 (与调用方的
   /// 判定值严格一致, 不依赖响应体回传 id)。
-  static void associateFromInfo(String collectKey, int bgmId, BangumiItem info,
-      {String srcTitle = ''}) {
-    associate(collectKey,
-        bgmId: bgmId,
-        nameCn: info.nameCn,
-        name: info.name,
-        score: info.ratingScore,
-        coverUrl: info.images['large'] ?? info.images['common'] ?? '',
-        srcTitle: srcTitle);
+  static void associateFromInfo(
+    String collectKey,
+    int bgmId,
+    BangumiItem info, {
+    String srcTitle = '',
+  }) {
+    associate(
+      collectKey,
+      bgmId: bgmId,
+      nameCn: info.nameCn,
+      name: info.name,
+      score: info.ratingScore,
+      coverUrl: info.images['large'] ?? info.images['common'] ?? '',
+      srcTitle: srcTitle,
+    );
   }
 }
 

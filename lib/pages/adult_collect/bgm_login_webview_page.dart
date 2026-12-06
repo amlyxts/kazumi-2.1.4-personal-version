@@ -10,37 +10,6 @@ import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
 
-/// [my修复 20261206] 从 cookie 串提取 chii_auth 的有效值（不存在或 deleted
-/// → null）。cookie 串形态与 WebView2 getCookies 输出一致
-/// （`name=value; name=value`）。
-@visibleForTesting
-String? chiiAuthValue(String cookies) {
-  for (final part in cookies.split(';')) {
-    final seg = part.trim();
-    final eq = seg.indexOf('=');
-    if (eq <= 0) continue;
-    if (seg.substring(0, eq).trim() != 'chii_auth') continue;
-    final value = seg.substring(eq + 1).trim();
-    if (value.isEmpty || value == 'deleted') return null;
-    return value;
-  }
-  return null;
-}
-
-/// [my修复 20261206] 是否应当自动抓取：当前 chii_auth 存在且与进入登录页时
-/// 的基线不同（= 用户真的重新登录过）。
-///
-/// 原实现只看"存在 chii_auth"就保存返回：浏览器里残留过期/失效的旧
-/// chii_auth 时，登录页一闪即退、存回的仍是旧 cookie（2026-12-06 实测）。
-@visibleForTesting
-bool shouldAutoCaptureChiiAuth({
-  required String? baseline,
-  required String cookies,
-}) {
-  final current = chiiAuthValue(cookies);
-  return current != null && current != baseline;
-}
-
 /// [my新增] bgm 内嵌浏览器登录页 — bgm 登录 POST 有指纹级反爬 (非浏览器
 /// 传输一律"验证码错误", 自动登录不可达), 改用真 WebView 让用户手动登录:
 /// 真浏览器指纹 + 人填验证码 (5 位区分大小写) 必过; 轮询检测到登录态
@@ -90,7 +59,7 @@ class _BgmLoginWebviewPageState extends State<BgmLoginWebviewPage> {
         // [my修复 20261206] 基线须在加载登录页之前取（共享 cookie 存储里
         // 可能残留失效的旧 chii_auth）。
         try {
-          _baselineChiiAuth = chiiAuthValue(await _readCookies());
+          _baselineChiiAuth = BgmWebService.chiiAuthValue(await _readCookies());
         } catch (_) {}
         await _windowsController.loadUrl(_loginUrl);
         if (mounted) setState(() => _initialized = true);
@@ -103,7 +72,7 @@ class _BgmLoginWebviewPageState extends State<BgmLoginWebviewPage> {
     // iOS: widget 自加载初始 URL, 直接开轮询
     if (mounted) setState(() => _initialized = true);
     try {
-      _baselineChiiAuth = chiiAuthValue(await _readCookies());
+      _baselineChiiAuth = BgmWebService.chiiAuthValue(await _readCookies());
     } catch (_) {}
     _startPolling();
   }
@@ -119,7 +88,7 @@ class _BgmLoginWebviewPageState extends State<BgmLoginWebviewPage> {
     if (_saved || !mounted) return;
     try {
       final cookies = await _readCookies();
-      if (shouldAutoCaptureChiiAuth(
+      if (BgmWebService.shouldAutoCaptureChiiAuth(
         baseline: _baselineChiiAuth,
         cookies: cookies,
       )) {
@@ -150,7 +119,7 @@ class _BgmLoginWebviewPageState extends State<BgmLoginWebviewPage> {
     if (_saved) return;
     try {
       final cookies = await _readCookies();
-      if (chiiAuthValue(cookies) == null) {
+      if (BgmWebService.chiiAuthValue(cookies) == null) {
         KazumiDialog.showToast(message: '还没检测到登录 cookie，请先在网页里完成登录');
         return;
       }

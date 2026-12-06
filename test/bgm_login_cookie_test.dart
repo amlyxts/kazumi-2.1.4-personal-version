@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kazumi/pages/adult_collect/bgm_login_webview_page.dart';
+import 'package:kazumi/services/bgm/bgm_web_service.dart';
 
 /// [my修复 20261206] “浏览器登录自动取”一闪即退的回归测试（纯函数部分）。
 ///
@@ -13,43 +13,57 @@ void main() {
   group('chiiAuthValue', () {
     test('取出 chii_auth 的值', () {
       expect(
-        chiiAuthValue('_ga=1; chii_cookietime=2592000; chii_auth=abc123; x=2'),
+        BgmWebService.chiiAuthValue(
+          '_ga=1; chii_cookietime=2592000; chii_auth=abc123; x=2',
+        ),
         'abc123',
       );
     });
 
     test('值里含等号时完整保留', () {
-      expect(chiiAuthValue('chii_auth=ab=cd==; other=1'), 'ab=cd==');
+      expect(
+        BgmWebService.chiiAuthValue('chii_auth=ab=cd==; other=1'),
+        'ab=cd==',
+      );
     });
 
     test('deleted 视为不存在（登出标记）', () {
-      expect(chiiAuthValue('chii_auth=deleted'), isNull);
-      expect(chiiAuthValue('a=1; chii_auth=deleted; b=2'), isNull);
+      expect(BgmWebService.chiiAuthValue('chii_auth=deleted'), isNull);
+      expect(
+        BgmWebService.chiiAuthValue('a=1; chii_auth=deleted; b=2'),
+        isNull,
+      );
     });
 
     test('空值 / 缺失 / 名字不完全匹配 → null', () {
-      expect(chiiAuthValue('chii_auth='), isNull);
-      expect(chiiAuthValue('chii_sec_id=abc; chii_theme=light'), isNull);
-      expect(chiiAuthValue('xchii_auth=abc'), isNull);
-      expect(chiiAuthValue(''), isNull);
+      expect(BgmWebService.chiiAuthValue('chii_auth='), isNull);
+      expect(
+        BgmWebService.chiiAuthValue('chii_sec_id=abc; chii_theme=light'),
+        isNull,
+      );
+      expect(BgmWebService.chiiAuthValue('xchii_auth=abc'), isNull);
+      expect(BgmWebService.chiiAuthValue(''), isNull);
     });
 
     test('名字/值两侧空白被裁剪', () {
-      expect(chiiAuthValue('  chii_auth =  v1  ; a=b'), 'v1');
+      expect(BgmWebService.chiiAuthValue('  chii_auth =  v1  ; a=b'), 'v1');
     });
   });
 
   group('shouldAutoCaptureChiiAuth', () {
     test('进入时没有 chii_auth，登录后出现 → 抓取', () {
       expect(
-        shouldAutoCaptureChiiAuth(baseline: null, cookies: 'chii_auth=new1'),
+        BgmWebService.shouldAutoCaptureChiiAuth(
+          baseline: null,
+          cookies: 'chii_auth=new1',
+        ),
         isTrue,
       );
     });
 
     test('chii_auth 与基线相同（旧凭据仍在）→ 不抓取（原缺陷点）', () {
       expect(
-        shouldAutoCaptureChiiAuth(
+        BgmWebService.shouldAutoCaptureChiiAuth(
           baseline: 'old',
           cookies: 'a=1; chii_auth=old; b=2',
         ),
@@ -60,7 +74,7 @@ void main() {
 
     test('chii_auth 变为新值 → 抓取', () {
       expect(
-        shouldAutoCaptureChiiAuth(
+        BgmWebService.shouldAutoCaptureChiiAuth(
           baseline: 'old',
           cookies: 'a=1; chii_auth=new2',
         ),
@@ -70,14 +84,17 @@ void main() {
 
     test('登出（deleted / 缺失）→ 不抓取', () {
       expect(
-        shouldAutoCaptureChiiAuth(
+        BgmWebService.shouldAutoCaptureChiiAuth(
           baseline: 'old',
           cookies: 'chii_auth=deleted',
         ),
         isFalse,
       );
       expect(
-        shouldAutoCaptureChiiAuth(baseline: null, cookies: 'chii_theme=light'),
+        BgmWebService.shouldAutoCaptureChiiAuth(
+          baseline: null,
+          cookies: 'chii_theme=light',
+        ),
         isFalse,
       );
     });

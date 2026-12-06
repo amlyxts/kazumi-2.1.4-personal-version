@@ -190,13 +190,12 @@ class _InfoPageState extends State<InfoPage>
     }
     final editing =
         infoController.bangumiItem.interest?.hasReviewContent ?? false;
-    final submitted = await KazumiDialog.show<bool>(
-      context: context,
-      builder: (context) => RatingReviewDialog(
-        bangumiItem: infoController.bangumiItem,
-        onSubmit: (review) =>
-            infoController.rateBangumi(review, localType: localType),
-      ),
+    // [my修复] 移植上游 2.4.5 1f08b3ca: 窄屏/矮窗走底部面板 (提交逻辑不动)
+    final submitted = await showRatingReviewDialog(
+      context,
+      bangumiItem: infoController.bangumiItem,
+      onSubmit: (review) =>
+          infoController.rateBangumi(review, localType: localType),
     );
     if (submitted == true && mounted) {
       setState(() {});

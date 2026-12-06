@@ -44,6 +44,7 @@ Future<T?> showAdaptiveBottomSheet<T>({
   required WidgetBuilder builder,
   double maxHeightFactor = 0.75,
   double compactLandscapeMaxHeightFactor = 0.9,
+  bool enableDrag = true,
   bool useRootNavigator = false,
   RouteSettings? routeSettings,
 }) {
@@ -63,19 +64,25 @@ Future<T?> showAdaptiveBottomSheet<T>({
     useRootNavigator: useRootNavigator,
     routeSettings: routeSettings,
     showDragHandle: false,
+    enableDrag: enableDrag,
     useSafeArea: true,
     sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
         : _materialSheetAnimationStyle,
     builder: (context) => _MaterialSheetSurface(
+      showDragHandle: enableDrag,
       child: Builder(builder: builder),
     ),
   );
 }
 
 class _MaterialSheetSurface extends StatefulWidget {
-  const _MaterialSheetSurface({required this.child});
+  const _MaterialSheetSurface({
+    required this.showDragHandle,
+    required this.child,
+  });
 
+  final bool showDragHandle;
   final Widget child;
 
   @override
@@ -139,24 +146,31 @@ class _MaterialSheetSurfaceState extends State<_MaterialSheetSurface>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Semantics(
-                label:
-                    MaterialLocalizations.of(context).modalBarrierDismissLabel,
-                onDismiss: () => Navigator.of(context).maybePop(),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Center(
-                    child: Container(
-                      width: 32,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: colors.onSurfaceVariant.withValues(alpha: 0.4),
-                        borderRadius: BorderRadius.circular(2),
+              // [my修复] 移植上游 2.4.5 1f08b3ca: enableDrag=false 时隐藏拖拽
+              // 把手 (评分面板禁拖拽关闭 — 拖拽下滑会绕过 PopScope 脏数据确认)。
+              if (widget.showDragHandle)
+                Semantics(
+                  label: MaterialLocalizations
+                      .of(context)
+                      .modalBarrierDismissLabel,
+                  onDismiss: () => Navigator.of(context).maybePop(),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: Container(
+                        width: 32,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color:
+                              colors.onSurfaceVariant.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
+                )
+              else
+                const SizedBox(height: 16),
               Flexible(child: widget.child),
             ],
           ),

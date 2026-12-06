@@ -13,6 +13,77 @@ class _CollectCategories extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    // [my修复] 窄窗自适应: <480 用换行 chips (6 个两字分类在窄窗全部
+    // 可见、按行换, 不再被横向滚动裁掉); 宽窗保持原 TabBar (可滚动 +
+    // 弹性指示动画)。
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth >= 480) {
+        return _buildTabBar(theme, colors);
+      }
+      return AnimatedBuilder(
+        animation: controller,
+        builder: (context, _) => Wrap(
+          spacing: 4,
+          runSpacing: 8,
+          children: [
+            for (var i = 0; i < _collectCategories.length; i++)
+              _categoryChip(
+                context,
+                _collectCategories[i],
+                selected: controller.index == i,
+                onTap: () => controller.animateTo(i),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _categoryChip(
+    BuildContext context,
+    CollectType? type, {
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      label: '${type?.label ?? '全部'}，${count(type)} 部',
+      excludeSemantics: true,
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(24),
+        child: Ink(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: selected ? colors.primaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              type?.label ?? '全部',
+              style: (selected
+                      ? theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700)
+                      : theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w500))
+                  ?.copyWith(
+                color: selected
+                    ? colors.onPrimaryContainer
+                    : colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabBar(ThemeData theme, ColorScheme colors) {
     return TabBar(
       key: const PageStorageKey('collect-filter-strip'),
       controller: controller,

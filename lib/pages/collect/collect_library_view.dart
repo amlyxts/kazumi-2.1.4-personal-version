@@ -254,9 +254,12 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
           ],
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            if (!compact)
+        // [my修复] 窄窗第二行不再用固定 Row (计数+排序+搜索+布局最小约
+        // 264px, 窄窗溢出把搜索按钮挤出可视区 — 用户实测"缩小后没了")。
+        // 宽窗保持原布局 (搜索框左); 窄窗改 Wrap 自动换行, 任意宽度不裁切。
+        if (!compact)
+          Row(
+            children: [
               Expanded(
                 child: Align(
                   alignment: AlignmentDirectional.centerStart,
@@ -265,28 +268,28 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
                     child: _searchBar(),
                   ),
                 ),
-              )
-            else
-              Expanded(
-                child: Text(
-                  '${query.count(_selectedType)} 部',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                ),
               ),
-            const SizedBox(width: 12),
-            _CollectSortMenu(
-              value: _sort,
-              showLabel: !compact,
-              onChanged: (value) => setState(() {
-                _sort = value;
-                _resetResults();
-              }),
-            ),
-            if (compact)
+              const SizedBox(width: 12),
+              _buildSortMenu(showLabel: true),
+              const SizedBox(width: 8),
+              _buildLayoutSwitch(),
+            ],
+          )
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${query.count(_selectedType)} 部',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              _buildSortMenu(showLabel: false),
               IconButton(
                 tooltip: _searchExpanded ? '收起搜索' : '搜索收藏',
                 isSelected: _searchExpanded,
@@ -294,18 +297,9 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
                 icon: const Icon(Icons.search_rounded),
                 onPressed: _searchExpanded ? _closeSearch : _focusSearch,
               ),
-            const SizedBox(width: 8),
-            _CollectLayoutSwitch(
-              value: widget.layout,
-              // [my修复] 移植上游 7cd576fb: 布局切换回顶 (原 didUpdateWidget
-              // 监听已删, 重置移到回调)
-              onChanged: (layout) {
-                if (layout != widget.layout) _resetResults();
-                widget.onLayoutChanged(layout);
-              },
-            ),
-          ],
-        ),
+              _buildLayoutSwitch(),
+            ],
+          ),
         if (compact && _searchExpanded) ...[
           const SizedBox(height: 12),
           _searchBar(),
@@ -341,6 +335,23 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
           onChanged: _search,
           onSubmitted: (_) => _libraryFocus.requestFocus(),
         ),
+      );
+
+  Widget _buildSortMenu({required bool showLabel}) => _CollectSortMenu(
+        value: _sort,
+        showLabel: showLabel,
+        onChanged: (value) => setState(() {
+          _sort = value;
+          _resetResults();
+        }),
+      );
+
+  Widget _buildLayoutSwitch() => _CollectLayoutSwitch(
+        value: widget.layout,
+        onChanged: (layout) {
+          if (layout != widget.layout) _resetResults();
+          widget.onLayoutChanged(layout);
+        },
       );
 
   Widget _results(CollectLibraryQuery query, CollectType? type,

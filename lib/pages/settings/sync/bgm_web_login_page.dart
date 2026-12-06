@@ -128,6 +128,10 @@ class _BgmWebLoginPageState extends State<BgmWebLoginPage> {
       color: theme.colorScheme.onSurfaceVariant,
     );
     return SettingsDetailScaffold(
+      // [my修复 20261206] 本页以 MaterialPageRoute 命令式推入，显式给
+      // BackButton（默认走 Navigator.maybePop），不依赖 SysAppBar 的
+      // Modular 路由回退。
+      leading: const BackButton(),
       title: const Text('bgm 网页登录'),
       body: SyncPageBody(
         maxWidth: 720,

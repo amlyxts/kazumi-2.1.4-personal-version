@@ -39,7 +39,22 @@ class SysAppBar extends StatelessWidget implements PreferredSizeWidget {
         leading ??
         ((ModalRoute.of(context)?.impliesAppBarDismissal ?? false)
             ? IconButton(
-                onPressed: () => context.maybePop(),
+                // [my修复 20261206] 命令式推入的页面（Navigator.push +
+                // MaterialPageRoute，如 bgm 网页登录页）不在 Modular 声明式
+                // 路由栈里：context.maybePop()（flutter_modular 扩展）对它
+                // 要么无动作、要么弹掉下层壳页 → 返回箭头点了没反应。改为
+                // Navigator 优先（命令式页面/嵌套 outlet 都正确弹出），
+                // Navigator 弹不掉再用 Modular 兜底。
+                onPressed: () {
+                  final navigator = Navigator.of(context);
+                  if (navigator.canPop()) {
+                    navigator.maybePop();
+                    return;
+                  }
+                  try {
+                    context.maybePop();
+                  } catch (_) {}
+                },
                 icon: const Icon(Icons.arrow_back),
               )
             : null);

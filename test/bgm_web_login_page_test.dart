@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kazumi/pages/settings/sync/bgm_web_login_page.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -70,6 +71,8 @@ void main() {
 
   // 清空 cookie 放在组级 setUp（真实异步）：测试体里写 Hive 在假时钟下
   // 不会完成（会挂到超时）。
+  _regressionTests();
+
   group('未保存 cookie', () {
     setUp(() async {
       await GStorage.putSetting(SettingsKeys.bgmWebCookie, '');
@@ -82,6 +85,66 @@ void main() {
       expect(find.text('未保存登录 cookie'), findsOneWidget);
       expect(find.textContaining('已保存登录 cookie'), findsNothing);
     }, skip: !Platform.isWindows && !Platform.isIOS && !Platform.isAndroid);
+  });
+}
+
+// [my新增] 从别处 push 进入新页面时，AppBar 必须提供可用的返回按钮
+// （里番"bgm 关联"弹窗与追番同步设置页都用 MaterialPageRoute 推入）。
+void _regressionTests() {
+  testWidgets('推入的页面有返回按钮，点击可回到上一页', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Center(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const BgmWebLoginPage()),
+              ),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+
+    final back = find.byIcon(Icons.arrow_back);
+    expect(back, findsOneWidget, reason: '推入页应有返回按钮');
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.text('go'), findsOneWidget, reason: '返回后应回到上一页');
+  });
+
+  // [my修复 20261206] SysAppBar 的默认返回按钮此前只调 Modular 的
+  // context.maybePop()：命令式推入的页面弹不掉（返回箭头点了没反应）。
+  testWidgets('SysAppBar 默认返回按钮对命令式推入的页面有效', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Center(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => Scaffold(
+                    appBar: SysAppBar(title: const Text('sys-page')),
+                    body: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+              child: const Text('go-sys'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('go-sys'));
+    await tester.pumpAndSettle();
+    expect(find.text('sys-page'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(find.text('go-sys'), findsOneWidget, reason: '返回后应回到上一页');
   });
 }
 

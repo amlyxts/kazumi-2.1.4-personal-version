@@ -30,7 +30,7 @@ class ShaderAssetService {
       final targetFile = File(path.join(shadersDirectory.path, fileName));
       try {
         // [my修复] 旧实现对已存在文件一律跳过 → assets 里的着色器更新
-        // 永远到不了用户机器 (实测 ArtCNN/FSRCNNX 字节数不一致的旧版本
+        // 永远到不了用户机器 (实测新旧版本着色器字节数不一致时旧文件
         // 长期驻留)。改为长度比对: 不一致即覆盖换新。
         final data = await rootBundle.load(filePath);
         final List<int> bytes = data.buffer.asUint8List();

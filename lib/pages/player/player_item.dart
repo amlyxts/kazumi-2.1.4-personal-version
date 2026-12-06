@@ -1072,11 +1072,9 @@ class _PlayerItemState extends State<PlayerItem>
       }
     }
 
-    // [my修改] 性能提示覆盖重负载档: Anime4K 质量档 / FSRCNNX 质量档 / ArtCNN
+    // [my修复] 性能提示只保留 Anime4K 质量档 (自加重负载档已回退删除)
     final bool requiresPerformanceWarning =
-        mode == SuperResolutionMode.quality ||
-        mode == SuperResolutionMode.fsrcnnxQuality ||
-        mode == SuperResolutionMode.artcnn;
+        mode == SuperResolutionMode.quality;
     final bool warningDisabled = GStorage.getSetting(
       SettingsKeys.disableSuperResolutionWarning,
     );

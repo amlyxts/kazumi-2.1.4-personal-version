@@ -4,6 +4,7 @@
 // 机制仿弹幕对齐/屏蔽词: 启动拉取一次 + 变更防抖推送。
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -16,6 +17,7 @@ class AssetsSyncService {
   static final AssetsSyncService instance = AssetsSyncService._();
 
   Timer? _pushTimer;
+  Timer? _startupPullTimer;
   bool _started = false;
   StreamSubscription<void>? _settingsSub;
 
@@ -23,7 +25,9 @@ class AssetsSyncService {
     if (_started) return;
     _started = true;
     // 启动拉取 (延迟, 避开启动网络高峰; 弹幕预热同款)
-    Future.delayed(const Duration(seconds: 8), () {
+    // 句柄保留给 stopForTest：测试结束时取消，避免延迟拉取落到别的用例。
+    _startupPullTimer = Timer(const Duration(seconds: 8), () {
+      _startupPullTimer = null;
       unawaited(_pullPlugins());
       unawaited(_pullSettings());
     });
@@ -32,8 +36,28 @@ class AssetsSyncService {
       final controller = inject<PluginsController>();
       controller.pluginList.observe((_) => _schedulePush());
     } catch (_) {}
-    // 设置变更防抖推送 (设置框任何写入都触发; 排除名单在导出时过滤)
-    _settingsSub ??= GStorage.settingChanges.listen((_) => _schedulePush());
+    // 设置变更防抖推送。[my修复 20261206] 触发源从"设置框任何写入"收窄为
+    // "同步范围内（排除名单之外）的设置写入"：_pushSettings / _pullSettings /
+    // syncSettingsNow 每次都写 webDavSettingsSyncUpdatedAt（排除名单内），
+    // 原订阅不过滤 → 推送写时间戳 → 再触发 → 3 秒后又推送，设置同步开启
+    // 即无限循环（实测每 ~5.5s 发布一次 settings.json，两分钟 22 次，随即
+    // 坚果云 503）。排除名单内的键本就不参与同步，不应触发推送。
+    _settingsSub ??= GStorage.syncableSettingsChanges.listen((_) {
+      _schedulePush();
+    });
+  }
+
+  /// [my新增 20261206] 测试缝：停止自动推送（取消设置订阅、挂起的推送与
+  /// 延迟拉取），使进程级单例可在用例间复位。生产代码不调用。
+  @visibleForTesting
+  void stopForTest() {
+    _startupPullTimer?.cancel();
+    _startupPullTimer = null;
+    _pushTimer?.cancel();
+    _pushTimer = null;
+    _settingsSub?.cancel();
+    _settingsSub = null;
+    _started = false;
   }
 
   void _schedulePush() {
@@ -68,7 +92,8 @@ class AssetsSyncService {
           if (merged.imported > 0) {
             await controller.importPluginsJson(merged.json);
             KazumiLogger().i(
-                'AssetsSync: plugins pulled from webdav, imported ${merged.imported}');
+              'AssetsSync: plugins pulled from webdav, imported ${merged.imported}',
+            );
           }
           return merged.json;
         },
@@ -124,8 +149,9 @@ class AssetsSyncService {
     var applied = 0;
     await webDav.syncSettings(
       merge: (remote, remoteUpdatedAt) async {
-        final localUpdatedAt =
-            GStorage.getSetting(SettingsKeys.webDavSettingsSyncUpdatedAt);
+        final localUpdatedAt = GStorage.getSetting(
+          SettingsKeys.webDavSettingsSyncUpdatedAt,
+        );
         if (remoteUpdatedAt > localUpdatedAt && remote.isNotEmpty) {
           for (final e in remote.entries) {
             if (SettingsKeys.settingsSyncExcluded.contains(e.key)) {
@@ -139,8 +165,10 @@ class AssetsSyncService {
           // [my修复 F3 20261128] 批量应用后一次 flush：硬崩溃不丢整批
           await GStorage.flushSettings();
         }
-        GStorage.putSetting(SettingsKeys.webDavSettingsSyncUpdatedAt,
-            DateTime.now().millisecondsSinceEpoch);
+        GStorage.putSetting(
+          SettingsKeys.webDavSettingsSyncUpdatedAt,
+          DateTime.now().millisecondsSinceEpoch,
+        );
         return _exportSettings();
       },
       export: _exportSettings,
@@ -155,8 +183,9 @@ class AssetsSyncService {
     try {
       await webDav.syncSettings(
         merge: (remote, remoteUpdatedAt) async {
-          final localUpdatedAt =
-              GStorage.getSetting(SettingsKeys.webDavSettingsSyncUpdatedAt);
+          final localUpdatedAt = GStorage.getSetting(
+            SettingsKeys.webDavSettingsSyncUpdatedAt,
+          );
           // 最近写入优先; 首次 (本地 0) 采用云端
           if (remoteUpdatedAt > localUpdatedAt && remote.isNotEmpty) {
             var applied = 0;
@@ -172,10 +201,13 @@ class AssetsSyncService {
             // [my修复 F3 20261128] 批量应用后一次 flush：硬崩溃不丢整批
             await GStorage.flushSettings();
             KazumiLogger().i(
-                'AssetsSync: settings pulled from webdav, applied $applied');
+              'AssetsSync: settings pulled from webdav, applied $applied',
+            );
           }
-          GStorage.putSetting(SettingsKeys.webDavSettingsSyncUpdatedAt,
-              DateTime.now().millisecondsSinceEpoch);
+          GStorage.putSetting(
+            SettingsKeys.webDavSettingsSyncUpdatedAt,
+            DateTime.now().millisecondsSinceEpoch,
+          );
           return _exportSettings();
         },
         export: _exportSettings,
@@ -195,8 +227,10 @@ class AssetsSyncService {
         export: _exportSettings,
         localUpdatedAt: () => DateTime.now().millisecondsSinceEpoch,
       );
-      GStorage.putSetting(SettingsKeys.webDavSettingsSyncUpdatedAt,
-          DateTime.now().millisecondsSinceEpoch);
+      GStorage.putSetting(
+        SettingsKeys.webDavSettingsSyncUpdatedAt,
+        DateTime.now().millisecondsSinceEpoch,
+      );
     } catch (e) {
       KazumiLogger().w('AssetsSync: settings push failed', error: e);
     }
@@ -204,9 +238,13 @@ class AssetsSyncService {
 
   WebDav? _webDav() {
     try {
-      return inject<WebDav>();
+      return webDavOverride ?? inject<WebDav>();
     } catch (_) {
       return null;
     }
   }
+
+  /// [my新增 20261206] WebDav 注入点（单测用；生产恒为 null，走 DI 容器）。
+  @visibleForTesting
+  WebDav? webDavOverride;
 }

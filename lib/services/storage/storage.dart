@@ -442,6 +442,22 @@ class GStorage {
   /// [my新增] 设置框全量变更流 (设置云同步的推送触发源)。
   static Stream<void> get settingChanges => _setting.watch().map((_) {});
 
+  /// [my新增 20261206] 设置云同步的推送触发源：只对"会参与同步的设置"
+  /// （已注册且不在排除名单内）的写入发事件。
+  ///
+  /// 不用 [settingChanges]（设置框任何写入都发）：设置同步自身每次推送/
+  /// 拉取都会写 `webDavSettingsSyncUpdatedAt`（排除名单内），用它做触发源
+  /// 会形成"推送 → 写时间戳 → 再推送"的无限循环。
+  static final Set<String> _syncableSettingNames = SettingsKeys.all
+      .where((key) => !SettingsKeys.settingsSyncExcluded.contains(key.name))
+      .map((key) => key.name)
+      .toSet();
+
+  static Stream<void> get syncableSettingsChanges => _setting
+      .watch()
+      .where((event) => _syncableSettingNames.contains(event.key))
+      .map((_) {});
+
   static Stream<void> watchSettings(Iterable<SettingKey<Object?>> keys) {
     final names = keys.map((key) => key.name).toSet();
     return _setting

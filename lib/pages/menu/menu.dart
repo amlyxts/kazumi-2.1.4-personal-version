@@ -205,6 +205,31 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
       BuildContext context, List<_TabSpec> tabs, int highlight) {
     return Scaffold(
       body: _outlet(context),
+      // [my修复] 窄窗也要有搜索/源搜索入口 — 与侧栏同款两个小 FAB,
+      // 浮在底栏上方; 否则窄窗必须切到推荐页才能搜索 ("窄窗不能正常
+      // 使用, 必须去推荐才能搜索" — 用户实测)。
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FloatingActionButton.small(
+            heroTag: 'menu-search-fab-bottom',
+            elevation: 0,
+            tooltip: '搜索',
+            onPressed: () => context.pushNamed('/search/'),
+            child: const Icon(Icons.search),
+          ),
+          if (kSupportsR18Tabs) ...[
+            const SizedBox(height: 12),
+            FloatingActionButton.small(
+              heroTag: 'menu-direct-search-fab-bottom',
+              elevation: 0,
+              tooltip: '源搜索',
+              onPressed: () => _navigateTo('/direct_search'),
+              child: const Icon(Icons.travel_explore),
+            ),
+          ],
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         destinations: [
           for (final tab in tabs)

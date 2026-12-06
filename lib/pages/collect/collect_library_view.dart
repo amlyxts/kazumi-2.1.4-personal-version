@@ -351,6 +351,11 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
         data: ScrollbarTheme.of(context).copyWith(crossAxisMargin: 0),
         child: CustomScrollView(
           key: PageStorageKey('collect-results-${type?.value ?? 'all'}'),
+          // [my修复] 桌面端必须显式 primary: true — PrimaryScrollController
+          // 默认只在移动平台自动继承 (_kMobilePlatforms), Windows 上 body
+          // 会自建 controller 与外层 NestedScrollView 断链 → 头部不随列表
+          // 滚动、outerController 回顶失效 (用户实测: 修复"没生效")。
+          primary: true,
           semanticChildCount: entries.length,
           slivers: [
             if (entries.isEmpty)

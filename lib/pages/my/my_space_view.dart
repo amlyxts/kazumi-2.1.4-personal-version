@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/bean/widget/content_section.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/my/watch_stats.dart';
-import 'package:kazumi/pages/video/local_video_launcher.dart';
 import 'package:kazumi/utils/constants.dart';
 import 'package:material_new_shapes/material_new_shapes.dart';
 
@@ -102,16 +102,29 @@ class _WideSpaceLayout extends StatelessWidget {
             ),
           ),
         ),
-        // [my修改] 播放本地视频入口（仅桌面端）
+        // [my修改] 本地视频入口（仅桌面端）: 底栏收敛后不再占页签,
+        // 入口改到"我的" — 打开本地视频库页 (页内自带"添加视频")。
         if (kSupportsLocalVideo) ...[
           const SizedBox(height: 12),
           _ToolTile(
             icon: Icons.video_library_rounded,
-            title: '播放本地视频',
-            caption: '播放电脑上的视频文件，支持文件夹连播',
+            title: '本地视频库',
+            caption: '分类管理与文件夹续播，页内可添加视频',
             color: colors.primaryContainer,
             foreground: colors.onPrimaryContainer,
-            onTap: () => pickAndPlayLocalVideo(context),
+            onTap: () => context.navigate('/tab/local_video/'),
+          ),
+        ],
+        // [my修改] 源搜索入口: 底栏模式(竖屏)没有侧栏 FAB, 这里兜底
+        if (kSupportsR18Tabs) ...[
+          const SizedBox(height: 12),
+          _ToolTile(
+            icon: Icons.travel_explore_rounded,
+            title: '源搜索',
+            caption: '直连规则源搜索（绕过 Bangumi 过滤）',
+            color: colors.surfaceContainer,
+            foreground: colors.onSurface,
+            onTap: () => context.navigate('/tab/direct_search/'),
           ),
         ],
         const SizedBox(height: 12),
@@ -211,6 +224,22 @@ class _CompactSpaceLayout extends StatelessWidget {
         ContentSection.group(
           title: '内容与偏好',
           children: [
+            // [my修改] 底栏收敛后, 本地视频(仅桌面)/源搜索(R18) 的入口在
+            // 此处保留, 直航对应页签 (等同底栏点击)。
+            if (kSupportsLocalVideo)
+              SettingsTile(
+                title: const Text('本地视频库'),
+                leading: Icons.video_library_rounded,
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onPressed: (_) => context.navigate('/tab/local_video/'),
+              ),
+            if (kSupportsR18Tabs)
+              SettingsTile(
+                title: const Text('源搜索'),
+                leading: Icons.travel_explore_rounded,
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onPressed: (_) => context.navigate('/tab/direct_search/'),
+              ),
             _entry('规则设置', Icons.extension_rounded, MyDestination.rules),
             _entry('外观设置', Icons.palette_rounded, MyDestination.theme),
             _entry('播放设置', Icons.play_circle_rounded, MyDestination.player),

@@ -16,8 +16,10 @@ class ScaffoldMenu extends StatefulWidget {
   State<ScaffoldMenu> createState() => _ScaffoldMenu();
 }
 
-/// 页签规格 — [my重构] 单一事实源: 底栏 7 项 (含源搜索页签, 移动端),
-/// 桌面侧栏 = 底栏去掉源搜索 (侧栏里源搜索是搜索按钮下方的独立按钮)。
+/// 页签规格 — [my重构] 单一事实源: 底栏收敛 5 项 (推荐/时间表/追番/
+/// 里番收藏/我的, Material 3–5 项规范, 窄窗不再换行); 桌面侧栏 = 底栏 +
+/// 本地视频 (仅桌面); 源搜索不再是页签 — 横屏走侧栏搜索按钮下方的独立
+/// FAB, 竖屏走"我的"页入口 (直航 /tab/direct_search/)。
 /// 导航一律按路径 (不再用位置索引 — 三表位置耦合是历次错位的根源)。
 class _TabSpec {
   const _TabSpec(this.path, this.icon, this.selectedIcon, this.label);
@@ -35,17 +37,18 @@ final List<_TabSpec> _kBottomTabs = [
   if (kSupportsR18Tabs)
     _TabSpec('/adult_collect', Icons.folder_special_outlined,
         Icons.folder_special, '里番收藏'),
-  if (kSupportsLocalVideo)
-    _TabSpec('/local_video', Icons.video_library_outlined,
-        Icons.video_library, '本地视频'),
-  if (kSupportsR18Tabs)
-    _TabSpec('/direct_search', Icons.travel_explore_outlined,
-        Icons.travel_explore, '源搜索'),
   _TabSpec('/my', Icons.settings_outlined, Icons.settings, '我的'),
 ];
 
-final List<_TabSpec> _kRailTabs =
-    _kBottomTabs.where((t) => t.path != '/direct_search').toList();
+/// [my修改] 桌面侧栏: 在"我的"之前插入本地视频 (仅桌面注册); 源搜索不占
+/// 页签 (侧栏里是搜索按钮下方的独立 FAB)。
+final List<_TabSpec> _kRailTabs = [
+  ..._kBottomTabs.where((t) => t.path != '/my'),
+  if (kSupportsLocalVideo)
+    _TabSpec('/local_video', Icons.video_library_outlined,
+        Icons.video_library, '本地视频'),
+  ..._kBottomTabs.where((t) => t.path == '/my'),
+];
 
 class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
   final _outletKey = GlobalKey<RouterOutletState>();

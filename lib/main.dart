@@ -106,7 +106,12 @@ void main(List<String> args) async {
       // [my新增] 测试实例构建带 kInstanceLabel(=[test]) → 窗口标题可区分
       title: 'Kazumi$kInstanceLabel',
     );
+    // [my修复] 移植上游 2.4.5 f122ec97: 隐藏标题栏下启动期窗口会连续两次
+    // resize, 中间栅格化的首帧会把 Windows 交换链钉在过期尺寸上, 之后每帧
+    // 都被拉伸。deferFirstFrame 挡住首帧, 等 waitUntilReadyToShow 稳定后放行。
+    if (Platform.isWindows) WidgetsBinding.instance.deferFirstFrame();
     windowManager.waitUntilReadyToShow(windowOptions, () async {
+      if (Platform.isWindows) WidgetsBinding.instance.allowFirstFrame();
       // window_manager controls desktop visibility to avoid startup flicker.
       await windowManager.show();
       await windowManager.focus();

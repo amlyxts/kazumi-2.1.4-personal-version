@@ -119,21 +119,28 @@ class WebDavFileLockRegistry implements WebDavLockRegistry {
 
   final File file;
 
+  /// 读取当前记录。**始终返回可修改的列表**（文件不存在 / 读失败 / 损坏 /
+  /// 格式不符时为空表）——[add] 与 [remove] 直接在返回值上增删后再写回。
+  ///
+  /// [my修复 20261206] 空表路径原返回 `const []`（不可修改），首次运行时
+  /// 文件尚不存在，`add` 追加即抛 "Cannot add to an unmodifiable list"：
+  /// 文件永远创建不出来，登记表在生产环境整体失效（发布本身不受影响，
+  /// 但泄漏锁自愈不生效）。空表一律返回可增长列表。
   @override
   Future<List<WebDavLockRecord>> load() async {
     String raw;
     try {
       raw = await file.readAsString();
     } on PathNotFoundException {
-      return const [];
+      return <WebDavLockRecord>[];
     } on FileSystemException catch (e) {
       KazumiLogger().w('WebDavLockRegistry: 登记表读取失败，按空表处理', error: e);
-      return const [];
+      return <WebDavLockRecord>[];
     }
     try {
       final decoded = jsonDecode(raw);
       final list = decoded is Map<String, dynamic> ? decoded['records'] : null;
-      if (list is! List) return const [];
+      if (list is! List) return <WebDavLockRecord>[];
       final records = <WebDavLockRecord>[];
       for (final item in list) {
         if (item is Map) {
@@ -152,7 +159,7 @@ class WebDavFileLockRegistry implements WebDavLockRegistry {
         );
       } catch (_) {}
       KazumiLogger().w('WebDavLockRegistry: 登记表文件损坏，已改名留存并按空表处理', error: e);
-      return const [];
+      return <WebDavLockRecord>[];
     }
   }
 

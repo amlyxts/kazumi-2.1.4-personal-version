@@ -446,8 +446,11 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
     final textScale = (scaler.scale(14) / 14).clamp(1.0, double.infinity);
     final minWidth =
         (contentWidth < 600 ? 136.0 : 172.0) + 32 * (textScale - 1);
+    // [my修复] 竖屏不再写死 3 列 (原 portrait ? 3 在极窄竖窗退化为 ~65px
+    // 邮票卡): 按最小卡宽 96 自适应, 上限 3 列 — 手机常规宽度 (≥~300dp
+    // 内容宽) 仍 3 列不变; 320dp 老机/极窄竖窗降 2 列, <~200dp 降 1 列大卡。
     final columns = portrait
-        ? 3
+        ? ((contentWidth + spacing) / (96.0 + spacing)).floor().clamp(1, 3)
         : ((contentWidth + spacing) / (minWidth + spacing)).floor().clamp(1, 6);
     final width = (contentWidth - spacing * (columns - 1)) / columns;
     return SliverGrid.builder(
@@ -483,8 +486,9 @@ class _CollectLibraryViewState extends State<CollectLibraryView>
     final textScale = (scaler.scale(14) / 14).clamp(1.0, double.infinity);
     final minWidth =
         (contentWidth < 600 ? 136.0 : 172.0) + 32 * (textScale - 1);
+    // [my修复] 竖屏列数自适应 (与 _grid 同源), 极窄竖窗不再挤成邮票卡
     final columns = portrait
-        ? 3
+        ? ((contentWidth + spacing) / (96.0 + spacing)).floor().clamp(1, 3)
         : ((contentWidth + spacing) / (minWidth + spacing)).floor().clamp(1, 6);
     return SliverWaterfallFlow(
       gridDelegate: SliverWaterfallFlowDelegateWithFixedCrossAxisCount(

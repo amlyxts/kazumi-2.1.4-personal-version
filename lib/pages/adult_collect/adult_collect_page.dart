@@ -7,12 +7,14 @@ import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/kazumi_menu.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
+import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_repair.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
+import 'package:kazumi/pages/collect/collect_sync_dialog.dart';
 import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/pages/adult_collect/bgm_associate_dialog.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
@@ -61,6 +63,14 @@ class _AdultCollectPageState extends State<AdultCollectPage>
       KazumiLogger().i(
           'AdultCollect: layout saved = ${layout.name}');
     }();
+  }
+
+  /// [my新增 20261206] 收藏同步入口 — 与追番页共用同一套流程
+  /// （plan 构造 / 同步对话框 / 设置页跳转收口在 launchCollectSyncFlow）。
+  Future<void> _sync() async {
+    if (dialogs.isRunning) return;
+    await launchCollectSyncFlow(
+        dialogs: dialogs, controller: _collectController);
   }
 
   /// 卡片点击: 真实 bgm 条目 (同 id 在表番区) 开条目页 (同追番);
@@ -128,6 +138,16 @@ class _AdultCollectPageState extends State<AdultCollectPage>
             tooltip: 'bgm 关联 (自动匹配元数据)',
             icon: const Icon(Icons.auto_awesome_rounded),
             onPressed: _showBgmAssociate,
+          ),
+          // [my新增 20261206] 收藏同步入口 — 按钮样式与追番页一致，
+          // 流程共用 launchCollectSyncFlow（plan/对话框/设置跳转）。
+          Tooltip(
+            message: '同步收藏',
+            child: StateActionButton.tonal(
+              text: '同步',
+              onPressed: dialogs.isRunning ? null : _sync,
+              icon: Icons.sync_rounded,
+            ),
           ),
           KazumiMenuButton(
             menuChildren: [

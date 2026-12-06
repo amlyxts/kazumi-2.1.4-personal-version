@@ -8,9 +8,7 @@ import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
-import 'package:kazumi/modules/bangumi/sync_priority.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
-import 'package:kazumi/modules/collect/collect_sync_plan.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
 import 'package:kazumi/pages/adult_collect/adult_random_pick_sheet.dart';
@@ -36,24 +34,6 @@ class _CollectPageState extends State<CollectPage> with KazumiDialogOwner {
   bool get _syncDialogOpen => dialogs.isRunning;
   final Set<int> _pendingIds = {};
   late CollectLayout _layout;
-
-  Future<bool> _syncStep(
-    CollectSyncStep step, {
-    required ValueChanged<String> onError,
-    required void Function(String message, int current, int total) onProgress,
-  }) =>
-      switch (step) {
-        CollectSyncStep.webDav => collectController.syncCollectibles(
-            onError: onError,
-          ),
-        CollectSyncStep.bangumi => collectController.syncCollectiblesBangumi(
-            onError: onError,
-            onProgress: onProgress,
-          ),
-        CollectSyncStep.upload => collectController.uploadCollectiblesToWebDav(
-            onError: onError,
-          ),
-      };
 
   @override
   void initState() {
@@ -102,27 +82,7 @@ class _CollectPageState extends State<CollectPage> with KazumiDialogOwner {
 
   Future<void> _sync() async {
     if (_syncDialogOpen || _pendingIds.isNotEmpty) return;
-    final plan = CollectSyncPlan(
-      webDavEnabled: GStorage.getSetting(SettingsKeys.webDavEnable),
-      webDavCollectiblesEnabled:
-          GStorage.getSetting(SettingsKeys.webDavEnableCollect),
-      bangumiEnabled: GStorage.getSetting(SettingsKeys.bangumiSyncEnable),
-    );
-    await dialogs.run((task) async {
-      final destination = await task.show<CollectSyncDestination>(
-        builder: (_) => CollectSyncDialog(
-          plan: plan,
-          priority: BangumiSyncPriority.fromValue(
-            GStorage.getSetting(SettingsKeys.bangumiSyncPriority),
-          ),
-          onSync: _syncStep,
-        ),
-      );
-      task.withContext((context) => context.pushNamed(switch (destination) {
-            CollectSyncDestination.webDavSettings => '/settings/webdav/',
-            CollectSyncDestination.bangumiSettings => '/settings/bangumi/',
-          }));
-    }, errorMessage: '同步未完成，请稍后重试');
+    await launchCollectSyncFlow(dialogs: dialogs, controller: collectController);
   }
 
   @override

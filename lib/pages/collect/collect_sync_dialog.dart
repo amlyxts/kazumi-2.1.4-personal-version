@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_modular/flutter_modular.dart';
 
+import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/bangumi/sync_priority.dart';
 import 'package:kazumi/modules/collect/collect_sync_plan.dart';
+import 'package:kazumi/pages/collect/collect_controller.dart';
+import 'package:kazumi/services/storage/storage.dart';
 
 enum CollectSyncDestination { webDavSettings, bangumiSettings }
 
@@ -29,6 +33,57 @@ typedef CollectSyncOperation = Future<bool> Function(
   required ValueChanged<String> onError,
   required void Function(String message, int current, int total) onProgress,
 });
+
+/// [my新增 20261206] 收藏同步入口共用流程 — 追番页与里番收藏页共用。
+///
+/// 收口三件事：按当前设置构造同步计划、弹出 [CollectSyncDialog]、按用户
+/// 选择的跳转目标导航到对应设置页。页面只负责防重入与入口按钮，避免
+/// 两处各维护一份 plan/步骤/跳转逻辑而漂移。
+Future<void> launchCollectSyncFlow({
+  required KazumiDialogController dialogs,
+  required CollectController controller,
+}) async {
+  final plan = CollectSyncPlan(
+    webDavEnabled: GStorage.getSetting(SettingsKeys.webDavEnable),
+    webDavCollectiblesEnabled:
+        GStorage.getSetting(SettingsKeys.webDavEnableCollect),
+    bangumiEnabled: GStorage.getSetting(SettingsKeys.bangumiSyncEnable),
+  );
+
+  Future<bool> runStep(
+    CollectSyncStep step, {
+    required ValueChanged<String> onError,
+    required void Function(String message, int current, int total) onProgress,
+  }) =>
+      switch (step) {
+        CollectSyncStep.webDav => controller.syncCollectibles(
+            onError: onError,
+          ),
+        CollectSyncStep.bangumi => controller.syncCollectiblesBangumi(
+            onError: onError,
+            onProgress: onProgress,
+          ),
+        CollectSyncStep.upload => controller.uploadCollectiblesToWebDav(
+            onError: onError,
+          ),
+      };
+
+  await dialogs.run((task) async {
+    final destination = await task.show<CollectSyncDestination>(
+      builder: (_) => CollectSyncDialog(
+        plan: plan,
+        priority: BangumiSyncPriority.fromValue(
+          GStorage.getSetting(SettingsKeys.bangumiSyncPriority),
+        ),
+        onSync: runStep,
+      ),
+    );
+    task.withContext((context) => context.pushNamed(switch (destination) {
+          CollectSyncDestination.webDavSettings => '/settings/webdav/',
+          CollectSyncDestination.bangumiSettings => '/settings/bangumi/',
+        }));
+  }, errorMessage: '同步未完成，请稍后重试');
+}
 
 enum _StepStatus { waiting, running, succeeded, failed, skipped }
 

@@ -82,7 +82,7 @@ lib/
 │   ├── download/
 │   ├── logging/
 │   ├── network/
-│   ├── platform/
+│   ├── platform/               # 含托盘 (TrayService) 与统一退出 (AppExit)
 │   ├── player/
 │   ├── plugin/
 │   ├── shaders/

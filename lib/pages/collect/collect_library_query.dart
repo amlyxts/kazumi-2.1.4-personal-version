@@ -1,5 +1,6 @@
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
+import 'package:kazumi/pages/collect/collect_entry_rating.dart';
 
 enum CollectSort {
   recentlyChanged('最近变更'),
@@ -46,7 +47,8 @@ class CollectLibraryQuery {
               titleOf(b).toLowerCase(),
             ),
         CollectSort.rating =>
-          b.bangumiItem.ratingScore.compareTo(a.bangumiItem.ratingScore),
+          // 与卡片展示同一口径：关联过的里番条目用 bgmAssoc 里的评分参与排序。
+          effectiveRatingOf(b).compareTo(effectiveRatingOf(a)),
         CollectSort.airDate => _airDate(b).compareTo(_airDate(a)),
       };
       if (comparison != 0) return comparison;

@@ -87,7 +87,10 @@ class _CollectPosterCard extends StatelessWidget {
     final (displayTitle, episodeNo) = SeriesDetector.displayNameParts(title);
     final year = DateTime.tryParse(item.airDate)?.year;
     final type = CollectType.fromValue(entry.type);
-    final hasRating = showRating && item.ratingScore > 0;
+    // [my修复 20261206] 展示评分走有效评分（条目自带优先，回退 bgm 关联
+    // 评分）：里番直连条目 ratingScore=0，但关联元数据里带着 bgm 评分。
+    final rating = effectiveRatingOf(entry);
+    final hasRating = showRating && rating > 0;
     final showDetails = showStatus || showRating;
 
     Widget detailLine(String value, {bool status = false}) => SizedBox(
@@ -130,8 +133,7 @@ class _CollectPosterCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (showRating)
-                    detailLine(
-                        hasRating ? item.ratingScore.toStringAsFixed(1) : ''),
+                    detailLine(hasRating ? rating.toStringAsFixed(1) : ''),
                   if (showStatus) ...[
                     if (showRating) const SizedBox(height: 2),
                     detailLine(type.label, status: true),
@@ -139,7 +141,7 @@ class _CollectPosterCard extends StatelessWidget {
                 ],
               )
             : detailLine([
-                if (hasRating) '${item.ratingScore.toStringAsFixed(1)} 分',
+                if (hasRating) '${rating.toStringAsFixed(1)} 分',
                 if (showStatus) type.label,
               ].join(' · ')),
       );
@@ -221,7 +223,7 @@ class _CollectPosterCard extends StatelessWidget {
             title,
             type.label,
             if (year != null) '$year 年',
-            if (hasRating) '${item.ratingScore.toStringAsFixed(1)} 分',
+            if (hasRating) '${rating.toStringAsFixed(1)} 分',
           ].join('，'),
           child: InkWell(
             onTap: onOpen,
@@ -276,10 +278,11 @@ class _CollectListTile extends StatelessWidget {
     // [my新增] 显示层剥裸尾数字 + 集数角标 (方案一 b), 语义层用原名
     final (displayTitle, episodeNo) = SeriesDetector.displayNameParts(title);
     final airDate = DateTime.tryParse(item.airDate);
+    // [my修复 20261206] 与海报卡同一口径（含 bgm 关联评分回退）。
+    final rating = effectiveRatingOf(entry);
     final metadata = [
       if (airDate != null) '${airDate.year} 年',
-      if (showRating && item.ratingScore > 0)
-        '${item.ratingScore.toStringAsFixed(1)} 分',
+      if (showRating && rating > 0) '${rating.toStringAsFixed(1)} 分',
     ];
 
     return Material(

@@ -12,6 +12,7 @@ import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_layout.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
+import 'package:kazumi/pages/collect/collect_entry_rating.dart';
 import 'package:kazumi/pages/collect/collect_library_query.dart';
 import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/services/storage/storage.dart';

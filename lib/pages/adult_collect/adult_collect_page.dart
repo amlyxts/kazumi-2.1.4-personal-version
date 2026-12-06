@@ -329,17 +329,20 @@ class _AdultCollectPageState extends State<AdultCollectPage>
   /// 只改喂给列表的展示条目 (id/名字/播放地址等全不动), 落库数据不受
   /// 影响; 未关联或 coverUrl 为空原样返回 (保持源站封面现状)。
   /// [my新增] 关联读取走 assocFor 双源; 展示副本携带 bgmAssoc 字段。
+  /// [my修复 20261206] 副本携带的是 assocFor 合并结果: 旧关联(双写机制
+  /// 11-20 之前建立)只在 adultBgmMap 里, 副本若只带条目自身字段, 卡片
+  /// 评分回退与"评分最高"排序都取不到 → 旧关联里番条目仍无评分。
   CollectedBangumi _withBgmCover(CollectedBangumi entry) {
     final assoc = BgmWebService.assocFor(entry);
     final coverUrl = (assoc?['coverUrl'] as String?) ?? '';
-    if (coverUrl.isEmpty) return entry;
+    if (coverUrl.isEmpty && assoc == null) return entry;
     return CollectedBangumi(
       _renamedItem(entry.bangumiItem, null,
           images: {'large': coverUrl, 'common': coverUrl}),
       entry.time,
       entry.type,
       section: entry.section,
-      bgmAssoc: entry.bgmAssoc,
+      bgmAssoc: assoc ?? entry.bgmAssoc,
     );
   }
 

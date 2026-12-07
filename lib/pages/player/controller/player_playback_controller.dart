@@ -541,6 +541,21 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
+      // [my新增 20261208] 2.4.9 计算着色器: 按设置键选择片段/计算链;
+      // Windows/Linux 用桌面 Compute 变体, Android 用 Mobile 变体。
+      final useCompute = SuperResolutionShader.fromStorageValue(
+              GStorage.getSetting(SettingsKeys.superResolutionShader)) ==
+          SuperResolutionShader.compute;
+      final efficiencyShaders = useCompute
+          ? (Platform.isAndroid
+              ? mpvAnime4KShadersLiteComputeMobile
+              : mpvAnime4KShadersLiteCompute)
+          : mpvAnime4KShadersLite;
+      final qualityShaders = useCompute
+          ? (Platform.isAndroid
+              ? mpvAnime4KShadersComputeMobile
+              : mpvAnime4KShadersCompute)
+          : mpvAnime4KShaders;
       switch (mode) {
         case SuperResolutionMode.efficiency:
           await pp.command([
@@ -549,7 +564,7 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShadersLite,
+              efficiencyShaders,
             ),
           ]);
           break;
@@ -560,7 +575,7 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShaders,
+              qualityShaders,
             ),
           ]);
           break;

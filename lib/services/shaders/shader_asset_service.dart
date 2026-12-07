@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show rootBundle, AssetManifest;
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:path/path.dart' as path;
@@ -28,16 +29,22 @@ class ShaderAssetService {
     for (var filePath in shaderFiles) {
       final fileName = filePath.split('/').last;
       final targetFile = File(path.join(shadersDirectory.path, fileName));
+
       try {
-        // [my修复] 旧实现对已存在文件一律跳过 → assets 里的着色器更新
-        // 永远到不了用户机器 (实测新旧版本着色器字节数不一致时旧文件
-        // 长期驻留)。改为长度比对: 不一致即覆盖换新。
+        // [my修改 20261208] S5: 采用 upstream-2.4.8 (83b82e7b) 的字节比对,
+        // 取代此前本地"长度比对"方案 — 同长不同内容的旧 shader (如本轮
+        // Restore_CNN_VL 更换 compute 版) 也能正确覆盖; 目标不变:
+        // assets 更新必须能到达用户机器。
         final data = await rootBundle.load(filePath);
-        final List<int> bytes = data.buffer.asUint8List();
+        final bytes = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
         if (await targetFile.exists()) {
-          if (await targetFile.length() == bytes.length) {
+          final existingBytes = await targetFile.readAsBytes();
+          if (listEquals(existingBytes, bytes)) {
             KazumiLogger().i(
-                'ShaderManager: GLSL Shader exists, skip: ${targetFile.path}');
+                'ShaderManager: GLSL Shader up-to-date, skip: ${targetFile.path}');
             continue;
           }
           KazumiLogger()

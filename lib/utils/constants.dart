@@ -183,23 +183,35 @@ const Map<String, String> androidVideoRenderersList = {
 const List<String> mpvAnime4KShaders = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_VL.glsl',
-  'Anime4K_Upscale_CNN_x2_VL.glsl',
-  'Anime4K_AutoDownscalePre_x2.glsl',
-  'Anime4K_AutoDownscalePre_x4.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl'
 ];
 
 /// 超分辨率滤镜 (轻量)
-/// [my修复] 对齐官方 Mode B 完整链 (Clamp → Restore_Soft_M → Upscale_M →
-/// AutoDown×2 → Upscale_M): 原组合 (Restore_M+Restore_S 连跑 + M/S 混插)
-/// 非官方配方, 双重修复过度平滑致线稿发糊
 const List<String> mpvAnime4KShadersLite = [
   'Anime4K_Clamp_Highlights.glsl',
-  'Anime4K_Restore_CNN_Soft_M.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl',
-  'Anime4K_AutoDownscalePre_x2.glsl',
-  'Anime4K_AutoDownscalePre_x4.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl'
+  'Anime4K_Restore_CNN_M.glsl',
+  'Anime4K_Restore_CNN_S.glsl',
+];
+
+const List<String> mpvAnime4KShadersCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute.glsl',
+];
+
+const List<String> mpvAnime4KShadersLiteCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_M_Compute.glsl',
+  'Anime4K_Restore_CNN_S_Compute.glsl',
+];
+
+const List<String> mpvAnime4KShadersComputeMobile = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute_Mobile.glsl',
+];
+
+const List<String> mpvAnime4KShadersLiteComputeMobile = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_M_Compute_Mobile.glsl',
+  'Anime4K_Restore_CNN_S_Compute_Mobile.glsl',
 ];
 
 // [my修改] 本地视频体系仅桌面端可用，iOS/Android 移动端不提供该功能

@@ -451,6 +451,14 @@ class SettingsKeys {
     false,
     group: SettingGroup.player,
   );
+  // [my新增 20261208] 2.4.9 计算着色器开关: 1=fragment(默认), 2=compute;
+  // 与旧三档 superResolutionMode 独立存储, 不支持平台由
+  // SuperResolutionShader.fromStorageValue 回落 fragment
+  static const superResolutionShader = SettingKey<int>(
+    _SettingBoxKey.superResolutionShader,
+    1,
+    group: SettingGroup.player,
+  );
   static const playerDisableAnimations = SettingKey<bool>(
     _SettingBoxKey.playerDisableAnimations,
     false,
@@ -932,6 +940,7 @@ class SettingsKeys {
     androidAutoEnterPIP,
     defaultSuperResolutionMode,
     disableSuperResolutionWarning,
+    superResolutionShader,
     playerDisableAnimations,
     playerLogLevel,
     timelineNotShowAbandonedBangumis,
@@ -1152,6 +1161,7 @@ class _SettingBoxKey {
       androidAutoEnterPIP = 'androidAutoEnterPIP',
       defaultSuperResolutionMode = 'defaultSuperResolutionType',
       disableSuperResolutionWarning = 'superResolutionWarn',
+      superResolutionShader = 'superResolutionShader',
       playerDisableAnimations = 'playerDisableAnimations',
       playerLogLevel = 'playerLogLevel',
       timelineNotShowAbandonedBangumis = 'timelineNotShowAbandonedBangumis',

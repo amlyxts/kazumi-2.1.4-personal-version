@@ -67,6 +67,24 @@ class _WideSpaceLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    // [my修改 20261208] 本地视频库 + 源搜索抽成同一对卡片: 桌面端两者都有
+    // → 并排一行左右两块 (界面更紧凑); 仅一端可用时仍整行显示。
+    final localVideoTile = _ToolTile(
+      icon: Icons.video_library_rounded,
+      title: '本地视频库',
+      caption: '分类管理与文件夹续播，页内可添加视频',
+      color: colors.primaryContainer,
+      foreground: colors.onPrimaryContainer,
+      onTap: () => context.navigate('/tab/local_video/'),
+    );
+    final directSearchTile = _ToolTile(
+      icon: Icons.travel_explore_rounded,
+      title: '源搜索',
+      caption: '直连规则源搜索（绕过 Bangumi 过滤）',
+      color: colors.surfaceContainer,
+      foreground: colors.onSurface,
+      onTap: () => context.navigate('/tab/direct_search/'),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -102,30 +120,16 @@ class _WideSpaceLayout extends StatelessWidget {
             ),
           ),
         ),
-        // [my修改] 本地视频入口（仅桌面端）: 底栏收敛后不再占页签,
-        // 入口改到"我的" — 打开本地视频库页 (页内自带"添加视频")。
-        if (kSupportsLocalVideo) ...[
+        // [my修改 20261208] 本地视频库(仅桌面)/源搜索(R18) 入口: 底栏收敛后
+        // 不再占页签, 入口在"我的"; 两者并排一行 (原为上下两整行)。
+        if (kSupportsLocalVideo || kSupportsR18Tabs) ...[
           const SizedBox(height: 12),
-          _ToolTile(
-            icon: Icons.video_library_rounded,
-            title: '本地视频库',
-            caption: '分类管理与文件夹续播，页内可添加视频',
-            color: colors.primaryContainer,
-            foreground: colors.onPrimaryContainer,
-            onTap: () => context.navigate('/tab/local_video/'),
-          ),
-        ],
-        // [my修改] 源搜索入口: 底栏模式(竖屏)没有侧栏 FAB, 这里兜底
-        if (kSupportsR18Tabs) ...[
-          const SizedBox(height: 12),
-          _ToolTile(
-            icon: Icons.travel_explore_rounded,
-            title: '源搜索',
-            caption: '直连规则源搜索（绕过 Bangumi 过滤）',
-            color: colors.surfaceContainer,
-            foreground: colors.onSurface,
-            onTap: () => context.navigate('/tab/direct_search/'),
-          ),
+          if (kSupportsLocalVideo && kSupportsR18Tabs)
+            _AdaptivePair(first: localVideoTile, second: directSearchTile)
+          else if (kSupportsLocalVideo)
+            localVideoTile
+          else
+            directSearchTile,
         ],
         const SizedBox(height: 12),
         _AdaptivePair(

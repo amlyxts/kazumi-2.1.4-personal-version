@@ -44,9 +44,11 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
       children: [
         _GroupHeader(
           title: '档位',
+          // [my修复 20261208] 本地 SuperResolutionMode.description 非空
+          // (上游可空), 去掉 null 判断与 '!' 修两条 analyzer warning
           entries: [
             for (final mode in SuperResolutionMode.values)
-              if (mode.description != null) (mode.label, mode.description!),
+              (mode.label, mode.description),
           ],
         ),
         const SizedBox(height: 8),

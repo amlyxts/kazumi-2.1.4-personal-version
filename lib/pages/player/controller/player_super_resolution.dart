@@ -1,3 +1,5 @@
+import 'dart:io';
+
 enum SuperResolutionMode {
   off(
     storageValue: 1,
@@ -46,5 +48,45 @@ enum SuperResolutionMode {
       default:
         return SuperResolutionMode.off;
     }
+  }
+}
+
+// [my新增] 移植上游 2.4.8 计算着色器: 超分着色器类型 (片段/计算)。
+// 计算着色器画面与原版一致, 通常更快; 仅 Windows/Linux/Android 可选
+// (2.4.9 加入 Android)。
+enum SuperResolutionShader {
+  fragment(
+    storageValue: 1,
+    label: '片段着色器',
+    description: 'Anime4K 原版，兼容性最好',
+  ),
+  compute(
+    storageValue: 2,
+    label: '计算着色器',
+    description: '画面与原版一致，通常更快',
+  );
+
+  const SuperResolutionShader({
+    required this.storageValue,
+    required this.label,
+    required this.description,
+  });
+
+  final int storageValue;
+  final String label;
+  final String description;
+
+  /// Compute variants are offered on Windows, Linux, and Android.
+  static bool get selectable =>
+      Platform.isWindows || Platform.isLinux || Platform.isAndroid;
+
+  static SuperResolutionShader fromStorageValue(int value) {
+    if (!selectable) {
+      return SuperResolutionShader.fragment;
+    }
+    return SuperResolutionShader.values.firstWhere(
+      (shader) => shader.storageValue == value,
+      orElse: () => SuperResolutionShader.fragment,
+    );
   }
 }

@@ -15,6 +15,7 @@ import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/video_source/services.dart';
 import 'package:kazumi/services/danmaku/danmaku_alignment_service.dart';
 import 'package:mobx/mobx.dart';
+import 'package:path/path.dart' as path;
 
 part 'download_controller.g.dart';
 
@@ -639,7 +640,9 @@ abstract class _DownloadController with Store {
 
       if (freshEpisode.status != DownloadStatus.resolving) return;
 
-      freshEpisode.networkM3u8Url = m3u8Url;
+      // [my新增 20261208] 本地嗅探播放列表 (2.4.9) 一次性使用, 不入持久
+      // 字段; 重试时重新解析
+      freshEpisode.networkM3u8Url = path.isAbsolute(m3u8Url) ? '' : m3u8Url;
       freshEpisode.status = DownloadStatus.downloading;
       await _repository.updateEpisode(
           request.recordKey, request.episodeNumber, freshEpisode);

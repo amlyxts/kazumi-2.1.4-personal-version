@@ -98,8 +98,12 @@ class VideoWebviewWindowsImpl
       isVideoSourceLoaded = true;
       videoLoadingEventController.add(false);
       logEventController.add('Loading m3u8 source: $url');
-      notifyVideoSourceResolved(
+      // [my修复 20261208] 非 GET 播放列表走本地临时文件 (2.4.9);
+      // method/responseBody 由 webview_windows fork 742668be 提供
+      notifySniffedSource(
         url,
+        method: data['method'],
+        body: data['responseBody'],
         format: VideoSourceFormat.hls,
       );
     }));

@@ -289,13 +289,11 @@ abstract class _PlayerPlaybackController with Store {
     VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
     startOffset = offset;
-    superResolutionMode =
-          kSupportsSuperResolution
-              ? SuperResolutionMode.fromStorageValue(
-                  GStorage.getSetting(
-                      SettingsKeys.defaultSuperResolutionMode),
-                )
-              : SuperResolutionMode.off;
+    // [my修改 20261208] 不再按平台锁定: iOS 同样读存档值 (默认 off,
+    // 是否开启由用户决定; 超分键不参与设置同步)
+    superResolutionMode = SuperResolutionMode.fromStorageValue(
+      GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
+    );
     hAenable = GStorage.getSetting(SettingsKeys.hAenable);
     androidEnableOpenSLES =
         GStorage.getSetting(SettingsKeys.androidEnableOpenSLES);
@@ -533,7 +531,6 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> setShader(SuperResolutionMode mode, {Player? player}) async {
     final currentPlayer = player ?? mediaPlayer;
     if (currentPlayer == null) return;
-    if (kDisableSuperResolution) return;
     try {
       var pp = currentPlayer.platform as NativePlayer;
       await pp.waitForPlayerInitialization;

@@ -653,11 +653,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           ] else
             const Spacer(),
         ],
-        if (kSupportsSuperResolution)
-          TextButton(
-            onPressed: widget.showSuperResolutionDialog,
-            child: const Text('超分辨率', style: TextStyle(color: Colors.white)),
-          ),
+        TextButton(
+          onPressed: widget.showSuperResolutionDialog,
+          child: const Text('超分辨率', style: TextStyle(color: Colors.white)),
+        ),
         _menuButton(
           child: Text(
               playerController.playback.playerSpeed == 1
@@ -860,11 +859,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         child: const Text('视频比例')),
                     SubmenuButton(
                         menuChildren: _speedItems, child: const Text('倍速')),
-                    if (kSupportsSuperResolution)
-                      KazumiMenuItem(
-                        onPressed: widget.showSuperResolutionDialog,
-                        label: '超分辨率',
-                      ),
+                    KazumiMenuItem(
+                      onPressed: widget.showSuperResolutionDialog,
+                      label: '超分辨率',
+                    ),
                     _syncPlayMenuItem,
                   ],
                   KazumiMenuItem(

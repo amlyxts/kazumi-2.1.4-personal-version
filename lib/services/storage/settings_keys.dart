@@ -1028,6 +1028,13 @@ class SettingsKeys {
     // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
     // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
     'showAdultTabs',
+    // [my新增 20261208] 超分相关设置: 每设备决策 (功能不再按平台隐藏,
+    // iOS 默认关闭), 用户要求不纳入设置同步 — 防桌面已开启的档位
+    // 覆盖 iOS 默认状态。键名为 SettingKey.name (档位为历史存储名
+    // defaultSuperResolutionType)。
+    'defaultSuperResolutionType',
+    'superResolutionShader',
+    'superResolutionWarn',
     'bangumiAccessToken',
     'proxyConfigured',
     // [my修复] 代理开关/地址/测速键 + FlareSolverr 地址与代理/会话凭据:

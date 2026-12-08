@@ -436,14 +436,14 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                   initialValue: androidEnableOpenSLES,
                 ),
               ],
-              if (!kDisableSuperResolution)
-                SettingsTile(
-                  leading: Icons.auto_awesome_rounded,
-                  onPressed: (_) async {
-                    context.pushNamed('/settings/player/super');
-                  },
-                  title: Text('超分辨率'),
-                ),
+              // [my修改 20261208] 超分入口常显 (iOS 同样提供, 默认关闭)
+              SettingsTile(
+                leading: Icons.auto_awesome_rounded,
+                onPressed: (_) async {
+                  context.pushNamed('/settings/player/super');
+                },
+                title: Text('超分辨率'),
+              ),
             ],
           ),
           SettingsSection(

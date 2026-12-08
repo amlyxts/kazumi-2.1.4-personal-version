@@ -217,10 +217,10 @@ const List<String> mpvAnime4KShadersLiteComputeMobile = [
 // [my修改] 本地视频体系仅桌面端可用，iOS/Android 移动端不提供该功能
 final bool kSupportsLocalVideo = !(Platform.isAndroid || Platform.isIOS);
 
-// [my修改] 超分在 iOS 上禁用: Anime4K CNN 需 compute shader, iOS GLES 路径
-// 跑不动; FSRCNNX 高负载在 A 系芯片掉帧 (实机反馈效率档也卡)。入口隐藏 +
-// 启动强制 off, mpv 不再加载任何超分着色器。
-final bool kDisableSuperResolution = Platform.isIOS;
+// [my修改 20261208] 超分不再按平台隐藏: iOS 也显示设置页/面板入口,
+// 功能默认关闭 (defaultSuperResolutionMode 默认 off), 是否开启由用户
+// 决定; 超分相关设置键不参与设置同步 (每设备独立, 见 settings_keys
+// settingsSyncExcluded)。原 kDisableSuperResolution 门控已删除。
 
 // [my修改] 验证码 OCR 自动识别 iOS 启用 (20261120): 外部 OCR 渠道为用户
 // 配置的 HTTP API, iOS 可用; 移动端 WebView 截图链待实机验证 — OCR 失效
@@ -251,9 +251,10 @@ bool get kSupportsR18Tabs {
 /// 本地文件日语学习场景 (kitsunekko 日字), iOS 端不提供入口。
 final bool kSupportsExternalSubtitles = !Platform.isIOS;
 
-/// [my修改] 超分档位仅非 iOS — mpv 着色器在 iOS Metal 后端实测卡顿
-/// (且多数档位静默不生效), iOS 锁定关闭避免选了白费电。
-final bool kSupportsSuperResolution = !Platform.isIOS;
+// [my修改 20261208] 超分档位不再按平台锁定: 原 kSupportsSuperResolution
+// 门控已删除 — iOS 入口常显, 默认关闭由设置默认值提供; 是否开启由用户
+// 决定, 不随设置同步漫游。计算着色器仍仅 Windows/Linux/Android 可选
+// (iOS GLES 跑不动 compute, 见 SuperResolutionShader.selectable)。
 
 // [my修改] 本地视频在历史记录中使用的虚拟插件名（adapterName），
 // 非空才能让 canRecord 为 true、进度得以持久化。

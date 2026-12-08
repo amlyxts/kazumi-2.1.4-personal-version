@@ -5,7 +5,6 @@ import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
 import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
-import 'package:kazumi/utils/constants.dart';
 
 class SuperResolutionSettings extends StatefulWidget {
   const SuperResolutionSettings({super.key});
@@ -38,11 +37,11 @@ class _SuperResolutionSettingsState extends State<SuperResolutionSettings> {
     motionCompensationEnable = GStorage.getSetting<bool>(
       SettingsKeys.playerMotionCompensationEnable,
     );
-    superResolutionMode = kSupportsSuperResolution
-        ? SuperResolutionMode.fromStorageValue(
-            GStorage.getSetting<int>(SettingsKeys.defaultSuperResolutionMode),
-          )
-        : SuperResolutionMode.off;
+    // [my修改 20261208] 不再按平台锁定: iOS 也读存档值 (默认 off,
+    // 是否开启由用户决定; 超分键不参与设置同步)
+    superResolutionMode = SuperResolutionMode.fromStorageValue(
+      GStorage.getSetting<int>(SettingsKeys.defaultSuperResolutionMode),
+    );
   }
 
   @override
@@ -59,18 +58,16 @@ class _SuperResolutionSettingsState extends State<SuperResolutionSettings> {
             title: Text('档位'),
             bottomInfo: SuperResolutionShader.selectable ? null : hint,
             groupValue: superResolutionMode,
-            onChanged: kSupportsSuperResolution
-                ? (SuperResolutionMode? value) {
-                    if (value == null) return;
-                    GStorage.putSetting<int>(
-                      SettingsKeys.defaultSuperResolutionMode,
-                      value.storageValue,
-                    );
-                    setState(() {
-                      superResolutionMode = value;
-                    });
-                  }
-                : (SuperResolutionMode? value) {},
+            onChanged: (SuperResolutionMode? value) {
+              if (value == null) return;
+              GStorage.putSetting<int>(
+                SettingsKeys.defaultSuperResolutionMode,
+                value.storageValue,
+              );
+              setState(() {
+                superResolutionMode = value;
+              });
+            },
             tiles: [
               for (final mode in SuperResolutionMode.values)
                 SettingsTile<SuperResolutionMode>.radioTile(

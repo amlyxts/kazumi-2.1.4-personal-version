@@ -163,7 +163,9 @@ abstract class _CollectController with Store {
       KazumiDialog.showToast(message: 'bgm 删除失败，已保留收藏与关联，可重试');
       return false;
     }
-    BgmWebService.removeAssociation(bangumiItem.id.toString());
+    // [my修改 A3 20261209] await: 解除关联现为多段落盘 (墓碑→删条目,
+    // A3.1 顺序保证), 调用方 (取消收藏/重试) 需等语义落地再继续。
+    await BgmWebService.removeAssociation(bangumiItem.id.toString());
     bgmWebRemoveFailed = false;
     await deleteCollectLocalOnly(bangumiItem);
     return true;

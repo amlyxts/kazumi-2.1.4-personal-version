@@ -8,7 +8,6 @@ import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/services/bgm/bgm_web_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
-import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/device.dart';
 
 // [my新增·问题3] 里番直连收藏播放链 — 原 adult_collect_page._open 的
@@ -46,29 +45,31 @@ class DirectCollectPlayer {
       return;
     }
     if (dialogs.isRunning) return;
-    await dialogs.run((task) async {
-      final roads = await task.loading(
-        message: '正在获取播放列表',
-        barrierDismissible: isDesktop(),
-        action: () => plugin!.queryChapterRoads(src),
-      );
-      if (roads.isEmpty) {
-        throw Exception('未获取到播放线路');
-      }
-      // [my重构] 点击播放零数据变动 — 旧版此处含"惰性作品化升级"(自动
-      // 建新系列条目+删旧条目+改名), 用户实测反馈为点击即建新条目/原卡
-      // 片延迟消失, 不可预期。升级/合并只在显式入口做 (全部作品化迁移 /
-      // 检查收藏更新两个按钮), 播放动作本身不再改收藏数据。
-      // 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集, 旧单集条目=
-      // 所收的那集); 有历史时播放页自动恢复上次看到的集数
-      var startRoad = 0;
-      int? startEpisode;
-      final roadIndex = roads.indexWhere((r) => r.data.contains(src));
-      if (roadIndex >= 0) {
-        startRoad = roadIndex;
-        startEpisode = roads[roadIndex].data.lastIndexOf(src) + 1;
-      }
-      task.withContext((context) => context.pushNamed(
+    await dialogs.run(
+      (task) async {
+        final roads = await task.loading(
+          message: '正在获取播放列表',
+          barrierDismissible: isDesktop(),
+          action: () => plugin!.queryChapterRoads(src),
+        );
+        if (roads.isEmpty) {
+          throw Exception('未获取到播放线路');
+        }
+        // [my重构] 点击播放零数据变动 — 旧版此处含"惰性作品化升级"(自动
+        // 建新系列条目+删旧条目+改名), 用户实测反馈为点击即建新条目/原卡
+        // 片延迟消失, 不可预期。升级/合并只在显式入口做 (全部作品化迁移 /
+        // 检查收藏更新两个按钮), 播放动作本身不再改收藏数据。
+        // 起始集 = 收藏条目指向的链接 (系列条目=锚点即第一集, 旧单集条目=
+        // 所收的那集); 有历史时播放页自动恢复上次看到的集数
+        var startRoad = 0;
+        int? startEpisode;
+        final roadIndex = roads.indexWhere((r) => r.data.contains(src));
+        if (roadIndex >= 0) {
+          startRoad = roadIndex;
+          startEpisode = roads[roadIndex].data.lastIndexOf(src) + 1;
+        }
+        task.withContext(
+          (context) => context.pushNamed(
             '/video/',
             arguments: OnlineVideoPlaybackArgs(
               bangumiItem: item,
@@ -79,11 +80,14 @@ class DirectCollectPlayer {
               startEpisode: startEpisode,
               startRoad: startRoad,
             ),
-          ));
-    }, onError: (error, stackTrace) {
-      KazumiLogger().w('DirectCollectPlayer: play failed', error: error);
-      KazumiDialog.showToast(message: '获取播放列表失败，请重试');
-    });
+          ),
+        );
+      },
+      onError: (error, stackTrace) {
+        KazumiLogger().w('DirectCollectPlayer: play failed', error: error);
+        KazumiDialog.showToast(message: '获取播放列表失败，请重试');
+      },
+    );
   }
 
   /// [my新增] 系列升级换 id 后的 bgm 关联迁移 — upgradeToSeries 生成的
@@ -91,32 +95,25 @@ class DirectCollectPlayer {
   /// 的 adultBgmMap 关联键随之失效: 不迁移则封面回退源站图、改分类/删除
   /// 的 bgm 同步寻址断裂。旧键关联搬到新键 (同作品语义等价); 继承序:
   /// 新键已有关联 (收藏流已建/重放) 优先保留, 否则拾第一个旧键。
+  /// [my重构 A3 20261209] 搬运逻辑收口到 BgmWebService.rekeyAssociations
+  /// ForUpgrade (loadMap 改存活视图后内联 map 变更会丢; 服务层走单调 ts
+  /// + 墓碑 + 变更事件, 旧键删除随方案C通道跨设备传播)。
   static void migrateAssociationsAfterUpgrade(
-      BangumiItem seriesItem, Iterable<int> oldIds) {
-    final map = BgmWebService.loadMap();
+    BangumiItem seriesItem,
+    Iterable<int> oldIds,
+  ) {
     final newKey = seriesItem.id.toString();
     final staleKeys = <String>[];
     for (final oldId in oldIds) {
       final key = oldId.toString();
       if (key == newKey) continue;
-      if (map.containsKey(key)) staleKeys.add(key);
+      staleKeys.add(key);
     }
     if (staleKeys.isEmpty) return;
-    final heir = map[newKey] ?? map[staleKeys.first];
-    for (final key in staleKeys) {
-      map.remove(key);
-    }
-    map[newKey] = heir!;
-    BgmWebService.saveMap();
-    // [my新增] heir 同步写进新系列条目身上 (bgmAssoc 随条目走, 快照/
-    // 重收藏场景不再依赖本机 map)
-    final entry = GStorage.collectibles.get(seriesItem.id);
-    if (entry != null) {
-      entry.bgmAssoc = heir;
-      GStorage.putCollectible(entry);
-    }
-    KazumiLogger().i(
-        'DirectCollectPlayer: bgm association rekeyed -> $newKey (${staleKeys.length} stale key(s) removed)');
+    BgmWebService.rekeyAssociationsForUpgrade(
+      newKey: newKey,
+      staleKeys: staleKeys,
+    );
   }
 
   /// 按条目 id 找库内收藏原件: 先按 id 直查 (哈希 id 条目, 历史页进详情
@@ -134,8 +131,7 @@ class DirectCollectPlayer {
     for (final c in collectibles) {
       final assoc = BgmWebService.assocFor(c);
       if (assoc == null || BgmWebService.mapBgmId(assoc) != id) continue;
-      if (preferInfo.isNotEmpty &&
-          c.bangumiItem.info.trim() == preferInfo) {
+      if (preferInfo.isNotEmpty && c.bangumiItem.info.trim() == preferInfo) {
         return c;
       }
       fallback ??= c;
@@ -148,8 +144,7 @@ class DirectCollectPlayer {
       if (keyId == null) continue;
       for (final c in collectibles) {
         if (c.bangumiItem.id != keyId) continue;
-        if (preferInfo.isNotEmpty &&
-            c.bangumiItem.info.trim() == preferInfo) {
+        if (preferInfo.isNotEmpty && c.bangumiItem.info.trim() == preferInfo) {
           return c;
         }
         fallback ??= c;

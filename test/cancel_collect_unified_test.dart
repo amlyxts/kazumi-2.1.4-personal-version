@@ -54,9 +54,12 @@ void main() {
   setUp(() async {
     await GStorage.collectibles.clear();
     await GStorage.collectChanges.clear();
-    // 映射静态缓存隔离：清空后回写空表。
-    BgmWebService.loadMap().clear();
-    BgmWebService.saveMap();
+    // 映射静态缓存隔离。[my修改 A3 20261209] loadMap 改存活视图 (返回
+    // 副本, 内联变更不再落存储), 清缓存改走 resetAssocStateForTest +
+    // 清存储两键 (含墓碑)。
+    await GStorage.putSetting(SettingsKeys.adultBgmMap, '');
+    await GStorage.putSetting(SettingsKeys.adultBgmMapTombstones, '');
+    BgmWebService.resetAssocStateForTest();
     controller = CollectController(CollectCrudRepository());
   });
 

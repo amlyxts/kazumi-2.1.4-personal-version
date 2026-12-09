@@ -10,11 +10,13 @@
 //   多结果: <li id="item_{id}" class="item"> 内含 <a href="/subject/{id}" title="名">
 //   单结果: 302 直达 /subject/{id} (整页为条目页, 无 item 块)
 // 挑战/未登录: 返回页无结果块 → 空列表 (调用方提示 cookie 失效)。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/collect/adult_bgm_assoc_merge.dart';
 import 'package:kazumi/pages/direct_search/series_detector.dart';
 import 'package:kazumi/services/plugin/captcha_ocr_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -22,11 +24,22 @@ import 'package:kazumi/services/plugin/webview_page_fetch_service.dart';
 import 'package:kazumi/utils/curl_runner.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
+import 'package:path_provider/path_provider.dart';
 
 class BgmWebSubject {
   const BgmWebSubject({required this.id, required this.name});
   final int id;
   final String name; // 页面展示名 (日文原名或中文, 用于相似度匹配)
+}
+
+/// [A3.3] 关联变更来源 — 同步服务只允许订阅 localUserChange (remoteApplied
+/// 是同步自身落地的回声, 再推送会成环)。
+enum AdultBgmAssocChangeSource { localUserChange, remoteApplied }
+
+class AdultBgmAssocChangeEvent {
+  const AdultBgmAssocChangeEvent(this.key, this.source);
+  final String key;
+  final AdultBgmAssocChangeSource source;
 }
 
 class BgmWebService {
@@ -441,12 +454,49 @@ class BgmWebService {
     return current != null && current != baseline;
   }
 
-  // —— 里番 bgm 关联映射 (JSON 持久: 收藏键 → 元数据) ——
+  // —— 里番 bgm 关联映射 (JSON 持久: 收藏键 → 元数据 + ts; 墓碑键分离) ——
+  //
+  // [my重构 A3 20261209] 方案C独立同步通道的数据模型升级:
+  // - 条目值带 ts (写入毫秒, A1.1 单调化); 解除写墓碑键 (adultBgmMapTombstones),
+  //   删除跨设备传播的唯一依据;
+  // - 写入顺序硬性 (A3.1, Hive 多键写不原子): 删除先墓碑后删条目 / 重关联
+  //   先条目后清墓碑, 各自 flush — 中途崩溃最坏一半状态在下次合并后收敛;
+  // - 读取侧墓碑守卫 (A3.4): 删除态 ⇔ tombstoneTs >= entryTs (旧数据按 0),
+  //   旧墓碑不得屏蔽 ts 更新的新关联;
+  // - 变更事件分源 (A3.3): localUserChange 唤醒同步推送 / remoteApplied 只刷
+  //   UI — 同步服务只订阅前者 (防同步回声)。
 
-  static Map<String, Map<String, dynamic>>? _mapCache;
+  /// 本地时间戳来源 (A1.1 测试注入缝; 生产 = 墙钟毫秒)。
+  static int Function() assocNowMillis = () =>
+      DateTime.now().millisecondsSinceEpoch;
 
-  static Map<String, Map<String, dynamic>> loadMap() {
-    if (_mapCache != null) return _mapCache!;
+  static Map<String, Map<String, dynamic>>? _rawMapCache;
+  static Map<String, int>? _tombstonesCache;
+  static AdultBgmAssocWatermark _assocWatermark = AdultBgmAssocWatermark();
+
+  /// [A3.3] 关联变更事件 (广播流): 同步服务订阅 localUserChange 防抖推送;
+  /// remoteApplied 由 applyMerged 发, 只允许刷 UI/缓存, 禁止触发推送。
+  static final StreamController<AdultBgmAssocChangeEvent> _assocChanges =
+      StreamController<AdultBgmAssocChangeEvent>.broadcast();
+  static Stream<AdultBgmAssocChangeEvent> get assocChanges =>
+      _assocChanges.stream;
+
+  /// [A4.3] 本地变更序号 — 每次本地用户操作 +1; 同步服务在同步前后比对,
+  /// 同步期间有新变更则补推一轮 (不丢变更)。
+  static int _assocLocalEpoch = 0;
+  static int get assocLocalEpoch => _assocLocalEpoch;
+
+  /// [A3.3] 本地用户变更通知: epoch +1 并发 localUserChange 事件。
+  static void _notifyLocalAssocChange(String key) {
+    _assocLocalEpoch++;
+    _assocChanges.add(
+      AdultBgmAssocChangeEvent(key, AdultBgmAssocChangeSource.localUserChange),
+    );
+  }
+
+  /// 原始映射 (未过滤, 与存储一致) — 内部写入/合并 diff 用。
+  static Map<String, Map<String, dynamic>> _loadRawMap() {
+    if (_rawMapCache != null) return _rawMapCache!;
     final raw = GStorage.getSetting(SettingsKeys.adultBgmMap).trim();
     final parsed = <String, Map<String, dynamic>>{};
     if (raw.isNotEmpty) {
@@ -459,13 +509,73 @@ class BgmWebService {
         }
       } catch (_) {}
     }
-    return _mapCache = parsed;
+    _rawMapCache = parsed;
+    // 高水位重建 (进程重启后由本地已合并状态恢复, A1.1)
+    _assocWatermark.observeAll(entries: parsed, tombstones: loadTombstones());
+    return _rawMapCache!;
   }
 
-  static void saveMap() {
-    _mapCache ??= {};
-    GStorage.putSetting(SettingsKeys.adultBgmMap, jsonEncode(_mapCache));
+  /// 存活关联视图 — 读取侧墓碑守卫 (A3.4): `t >= e` 的键剔除 (条目可能因
+  /// A3.1 崩溃半态暂存于 map, 但语义已删除)。各消费方 (弹窗/管理页/去重/
+  /// 反查) 统一经此, 不直查原始存储。
+  static Map<String, Map<String, dynamic>> loadMap() {
+    final raw = _loadRawMap();
+    final tombstones = loadTombstones();
+    final live = <String, Map<String, dynamic>>{};
+    for (final e in raw.entries) {
+      final t = tombstones[e.key];
+      if (t != null && t >= adultBgmAssocTsOf(e.value)) continue;
+      live[e.key] = e.value;
+    }
+    return live;
   }
+
+  /// 本机墓碑 ({收藏键: 解除时刻 ms})。
+  static Map<String, int> loadTombstones() {
+    if (_tombstonesCache != null) return _tombstonesCache!;
+    final raw = GStorage.getSetting(SettingsKeys.adultBgmMapTombstones).trim();
+    final parsed = <String, int>{};
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final ts = (v as num?)?.toInt();
+            if (ts != null) parsed[k.toString()] = ts;
+          });
+        }
+      } catch (_) {}
+    }
+    return _tombstonesCache = parsed;
+  }
+
+  static Future<void> saveMap() {
+    _rawMapCache ??= {};
+    return GStorage.putSetting(
+      SettingsKeys.adultBgmMap,
+      jsonEncode(_rawMapCache),
+    );
+  }
+
+  static Future<void> saveTombstones() {
+    _tombstonesCache ??= {};
+    return GStorage.putSetting(
+      SettingsKeys.adultBgmMapTombstones,
+      jsonEncode(_tombstonesCache),
+    );
+  }
+
+  /// [A3.4] 删除态判定: `tombstoneTs >= entryTs` (旧数据/缺 ts 按 0 —
+  /// 墓碑时间必然 > 0, 旧条目遇墓碑判删)。
+  static bool _isDeletedByTombstone(String key, int entryTs) {
+    final t = loadTombstones()[key];
+    return t != null && t >= entryTs;
+  }
+
+  /// [A1.1] 单调化时间戳 — 高水位含本地条目/墓碑 + 已合并远端 (见
+  /// AdultBgmAssocWatermark), 与同步串行化 (A4.3 single-flight) 配合。
+  static int _nextMonotonicTs(String key) =>
+      _assocWatermark.nextTs(key, nowMillis: assocNowMillis());
 
   /// 关联一条收藏 (键 = CollectedBangumi.key)
   /// [my新增·问题3] 可选 srcTitle = 源搜索界面的原始名字 (方案 A 按
@@ -473,7 +583,9 @@ class BgmWebService {
   /// 纯预留: 已关联管理页/合并逻辑不读; 旧条目缺省读 '' 兼容。
   /// [my新增] 双写: 映射值同步落到存活收藏条目身上 (bgmAssoc 字段,
   /// 随 WebDAV 快照/重收藏/换设备走), 读取侧 assocFor 双源兜底。
-  static void associate(
+  /// [my修改 A3] 值带单调 ts; 写入顺序 = 先条目后清墓碑 (A3.1); 触发
+  /// localUserChange 事件。
+  static Future<void> associate(
     String collectKey, {
     required int bgmId,
     required String nameCn,
@@ -481,8 +593,9 @@ class BgmWebService {
     required double score,
     required String coverUrl,
     String srcTitle = '',
-  }) {
-    final m = loadMap();
+  }) async {
+    final m = _loadRawMap();
+    final ts = _nextMonotonicTs(collectKey);
     final value = {
       'bgmId': bgmId,
       'nameCn': nameCn,
@@ -490,17 +603,41 @@ class BgmWebService {
       'score': score,
       'coverUrl': coverUrl,
       'srcTitle': srcTitle,
+      'ts': ts,
     };
+    // A3.1: 先写新条目 (落盘) → 再清墓碑。中途崩溃最坏 = 新条目 + 旧墓碑
+    // 并存 → e > t 条目保留、墓碑被丢弃, 语义正确。
     m[collectKey] = value;
-    saveMap();
+    _assocWatermark.observe(collectKey, ts);
+    await saveMap();
+    await GStorage.flushSettings();
+    final tombstones = loadTombstones();
+    if (tombstones.containsKey(collectKey)) {
+      tombstones.remove(collectKey);
+      await saveTombstones();
+      await GStorage.flushSettings();
+    }
     _syncEntryAssoc(collectKey, value);
+    _notifyLocalAssocChange(collectKey);
   }
 
-  static void removeAssociation(String collectKey) {
-    final m = loadMap();
-    m.remove(collectKey);
-    saveMap();
+  /// [my修改 A3] 解除关联: 值带单调 ts 的墓碑; 写入顺序 = 先墓碑后删条目
+  /// (A3.1, 中途崩溃最坏 = 条目与墓碑并存 → t >= e 判删除, 语义不丢)。
+  static Future<void> removeAssociation(String collectKey) async {
+    final tombstones = loadTombstones();
+    final ts = _nextMonotonicTs(collectKey);
+    tombstones[collectKey] = ts;
+    _assocWatermark.observe(collectKey, ts);
+    await saveTombstones();
+    await GStorage.flushSettings();
+    final m = _loadRawMap();
+    if (m.containsKey(collectKey)) {
+      m.remove(collectKey);
+      await saveMap();
+      await GStorage.flushSettings();
+    }
     _syncEntryAssoc(collectKey, null);
+    _notifyLocalAssocChange(collectKey);
   }
 
   /// [my新增] 关联元数据回填/清除到存活收藏条目 (键 id 可解析且条目
@@ -514,21 +651,48 @@ class BgmWebService {
     GStorage.putCollectible(entry);
   }
 
-  /// [my新增] 关联双源读取 — 条目自带元数据优先 (随 WebDAV 快照/重
-  /// 收藏/换设备走), 回退 adultBgmMap (本机存量/旧数据)。单一收口,
-  /// 各消费方不再直查 map。
+  /// [my修改 A3.4] 关联双源读取 (条目自带元数据优先 → 改为双源择新):
+  /// 两个来源各自过墓碑守卫 (`t >= candidateTs` 删), 存活者按 ts 择新
+  /// (同 ts 条目字段优先, 兼容旧数据双写)。全被墓碑压过 → null。
   static Map<String, dynamic>? assocFor(CollectedBangumi entry) {
-    return entry.bgmAssoc ?? loadMap()[entry.bangumiItem.id.toString()];
+    final key = entry.bangumiItem.id.toString();
+    Map<String, dynamic>? best;
+    var bestTs = -1;
+    final field = entry.bgmAssoc;
+    if (field != null) {
+      final ts = adultBgmAssocTsOf(field);
+      if (!_isDeletedByTombstone(key, ts) && ts > bestTs) {
+        best = field;
+        bestTs = ts;
+      }
+    }
+    final mapped = _loadRawMap()[key];
+    if (mapped != null) {
+      final ts = adultBgmAssocTsOf(mapped);
+      if (!_isDeletedByTombstone(key, ts) && ts > bestTs) {
+        best = mapped;
+        bestTs = ts;
+      }
+    }
+    return best;
   }
 
   /// [my新增] bgm id 反查里番区存活收藏的哈希 id (条目自带 bgmAssoc
   /// 优先, 回退本机 map 键)。供详情页 (注入的真实 bgm id 条目) 把收藏
   /// 状态/操作路由回原条目。null = 无对应收藏。
+  /// [my修改 A3.4] 逐键过墓碑守卫 (不按墓碑键集合直接排除)。
   static int? reverseCollectId(int bgmId) {
     final collectibles = GStorage.collectibles;
     for (final c in collectibles.values) {
       final assoc = c.bgmAssoc;
-      if (assoc != null && mapBgmId(assoc) == bgmId) {
+      if (assoc == null) continue;
+      if (_isDeletedByTombstone(
+        c.bangumiItem.id.toString(),
+        adultBgmAssocTsOf(assoc),
+      )) {
+        continue;
+      }
+      if (mapBgmId(assoc) == bgmId) {
         return c.bangumiItem.id;
       }
     }
@@ -539,6 +703,101 @@ class BgmWebService {
     }
     return null;
   }
+
+  /// [A3.2] 合并落地 (幂等): 先与当前本地原始状态比较, 无差异完全跳过
+  /// (不写 Hive、不动条目字段、零事件); 有差异则统一写两个设置键 → 一次
+  /// flush → 再逐条同步条目字段 (此步失败可重入, 幂等)。
+  /// 返回应用的变更数 (条目增/改/删 + 墓碑变化); 只发 remoteApplied 事件
+  /// (绝不触发推送, A3.3)。
+  static Future<int> applyMerged(AdultBgmAssocMergeResult merged) async {
+    final rawEntries = _loadRawMap();
+    final rawTombstones = loadTombstones();
+    // diff: entries 增/删/改
+    final changedKeys = <String>{};
+    final allEntryKeys = <String>{...rawEntries.keys, ...merged.entries.keys};
+    for (final key in allEntryKeys) {
+      final raw = rawEntries[key];
+      final target = merged.entries[key];
+      if (target == null) {
+        if (raw != null) changedKeys.add(key); // 删
+      } else if (raw == null || !adultBgmAssocEntriesEqual(raw, target)) {
+        changedKeys.add(key); // 增/改
+      }
+    }
+    // diff: tombstones 增/改/删
+    var tombstoneChanges = 0;
+    final allTombKeys = <String>{
+      ...rawTombstones.keys,
+      ...merged.tombstones.keys,
+    };
+    for (final key in allTombKeys) {
+      if (rawTombstones[key] != merged.tombstones[key]) tombstoneChanges++;
+    }
+    if (changedKeys.isEmpty && tombstoneChanges == 0) {
+      return 0; // 幂等: 零写入零事件
+    }
+    // 统一写两个设置键 → 一次 flush (A3.2)
+    _rawMapCache = Map<String, Map<String, dynamic>>.of(merged.entries);
+    _tombstonesCache = Map<String, int>.of(merged.tombstones);
+    // 高水位灌入已合并状态 (含远端值, A1.1)
+    _assocWatermark.observeAll(
+      entries: merged.entries,
+      tombstones: merged.tombstones,
+    );
+    await saveMap();
+    await saveTombstones();
+    await GStorage.flushSettings();
+    // 条目字段对齐: 删除态键清字段 (守卫: 仍为删除态且字段非空; 本地已
+    // 重新关联则跳过, 防竞态误删), 存活变更键回填新值 (双源一致)。
+    for (final key in merged.deletedKeys) {
+      final id = int.tryParse(key);
+      if (id == null) continue;
+      final entry = GStorage.collectibles.get(id);
+      if (entry == null) continue;
+      final field = entry.bgmAssoc;
+      if (field == null) continue;
+      if (!_isDeletedByTombstone(key, adultBgmAssocTsOf(field))) continue;
+      entry.bgmAssoc = null;
+      await GStorage.putCollectible(entry);
+    }
+    for (final key in changedKeys) {
+      if (merged.deletedKeys.contains(key)) continue;
+      _syncEntryAssoc(key, merged.entries[key]);
+    }
+    // A3.3: 只发 remoteApplied — 刷 UI, 不触发推送
+    for (final key in changedKeys) {
+      _assocChanges.add(
+        AdultBgmAssocChangeEvent(key, AdultBgmAssocChangeSource.remoteApplied),
+      );
+    }
+    return changedKeys.length + tombstoneChanges;
+  }
+
+  /// [§10] 首次迁移前一次性本地备份: 原始 adultBgmMap 原值 →
+  /// `adultBgmMap_pre_migration_<yyyyMMdd>.json` (应用支持目录, 仅本地)。
+  /// 自限频: 仅当存在无 ts 旧条目 (尚未迁移) 且当日备份文件不存在时写;
+  /// 失败不阻塞同步 (返回 null)。返回备份文件路径, 无动作返回 null。
+  static Future<String?> backupRawMapForMigration({Directory? to}) async {
+    try {
+      final raw = _loadRawMap();
+      final hasLegacy = raw.values.any((v) => adultBgmAssocTsOf(v) == 0);
+      if (!hasLegacy) return null;
+      final dir = to ?? await getApplicationSupportDirectory();
+      final now = DateTime.now();
+      final name =
+          'adultBgmMap_pre_migration_${now.year}${_pad2(now.month)}${_pad2(now.day)}.json';
+      final file = File('${dir.path}/$name');
+      if (file.existsSync()) return null; // 当日已备份
+      await file.writeAsString(jsonEncode(raw), flush: true);
+      KazumiLogger().i('BgmAssoc: 迁移前备份完成 → ${file.path}');
+      return file.path;
+    } catch (e) {
+      KazumiLogger().w('BgmAssoc: 迁移前备份失败 (不阻塞同步)', error: e);
+      return null;
+    }
+  }
+
+  static String _pad2(int v) => v.toString().padLeft(2, '0');
 
   /// [my重构] 映射条目字段读取收口 — 解除页/合并逻辑/同步寻址各处重复
   /// 的 '(v['x'] as T?)' 动态类型解析统一走这两个读法。
@@ -568,6 +827,55 @@ class BgmWebService {
       coverUrl: info.images['large'] ?? info.images['common'] ?? '',
       srcTitle: srcTitle,
     );
+  }
+
+  /// [my重构 A3 20261209] 系列升级换 id 的关联迁移收口 (原
+  /// direct_collect_player 内联 map 搬运迁移; loadMap 改存活视图后内联
+  /// 变更会丢, 故收口到服务层走标准语义): 旧键关联搬到新键 (同作品语义
+  /// 等价), 继承序 = 新键已有关联 (收藏流已建/重放) 优先保留, 否则拾第
+  /// 一个旧键。新键走 associate (单调 ts 双写 + 清墓碑), 旧键走
+  /// removeAssociation (墓碑跨设备传播, 防旧键在合并中复活), 均发
+  /// localUserChange 事件唤醒同步。
+  static Future<void> rekeyAssociationsForUpgrade({
+    required String newKey,
+    required Iterable<String> staleKeys,
+  }) async {
+    final map = loadMap(); // 存活视图 (墓碑守卫后)
+    final heir =
+        map[newKey] ?? (staleKeys.isEmpty ? null : map[staleKeys.first]);
+    var migrated = 0;
+    for (final key in staleKeys) {
+      if (key == newKey) continue;
+      if (!map.containsKey(key)) continue;
+      await removeAssociation(key);
+      migrated++;
+    }
+    if (heir != null && !map.containsKey(newKey)) {
+      final v = Map<String, dynamic>.of(heir);
+      await associate(
+        newKey,
+        bgmId: mapBgmId(v) ?? 0,
+        nameCn: (v['nameCn'] as String?) ?? '',
+        name: (v['name'] as String?) ?? '',
+        score: (v['score'] as num?)?.toDouble() ?? 0.0,
+        coverUrl: (v['coverUrl'] as String?) ?? '',
+        srcTitle: (v['srcTitle'] as String?) ?? '',
+      );
+    }
+    if (migrated > 0) {
+      KazumiLogger().i(
+        'BgmAssoc: bgm association rekeyed -> $newKey ($migrated stale key(s) removed)',
+      );
+    }
+  }
+
+  /// [A3 测试缝] 重置关联内存态 (缓存/墓碑/高水位/epoch) — 模拟"重启"
+  /// (A3.1 崩溃恢复测试重建内存高水位)。生产代码不调用。
+  static void resetAssocStateForTest() {
+    _rawMapCache = null;
+    _tombstonesCache = null;
+    _assocWatermark = AdultBgmAssocWatermark();
+    _assocLocalEpoch = 0;
   }
 }
 

@@ -6,6 +6,7 @@ import 'package:kazumi/pages/my/my_controller.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
 import 'package:kazumi/services/danmaku/danmaku_alignment_service.dart';
 import 'package:kazumi/services/sync/assets_sync_service.dart';
+import 'package:kazumi/services/sync/adult_bgm_assoc_sync_service.dart';
 import 'package:kazumi/services/sync/danmaku_shield_sync_service.dart';
 import 'package:kazumi/services/sync/webdav.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -64,6 +65,9 @@ class _InitPageState extends State<InitPage> {
     DanmakuAlignmentService.instance.start();
     // [my新增] 插件/设置云同步 (重装恢复)
     AssetsSyncService.instance.start();
+    // [my新增 A4 20261209] 里番 bgm 关联独立同步 (方案C): 订阅本地变更
+    // 防抖推送 + 启动延迟拉取; 开关默认关, 关闭态下两者都不调度
+    AdultBgmAssocSyncService.instance.start();
     _migrateStorage();
     _loadShaders();
     unawaited(myController.loadShieldList());
@@ -91,10 +95,12 @@ class _InitPageState extends State<InitPage> {
     }
 
     final updateController = myController;
-    unawaited(runStartupUpdateCheck(
-      isEnabled: () => GStorage.getSetting(SettingsKeys.autoUpdate),
-      checkForUpdate: () => updateController.checkUpdate(type: 'auto'),
-    ));
+    unawaited(
+      runStartupUpdateCheck(
+        isEnabled: () => GStorage.getSetting(SettingsKeys.autoUpdate),
+        checkForUpdate: () => updateController.checkUpdate(type: 'auto'),
+      ),
+    );
     context.navigate(GStorage.getSetting(SettingsKeys.defaultStartupPage));
   }
 
@@ -110,8 +116,10 @@ class _InitPageState extends State<InitPage> {
           if (path.contains('/download')) return;
           navigationContext.pushNamed('/settings/download/');
         } catch (e) {
-          KazumiLogger()
-              .w('InitPage: failed to navigate to download page', error: e);
+          KazumiLogger().w(
+            'InitPage: failed to navigate to download page',
+            error: e,
+          );
         }
       });
     };
@@ -131,8 +139,9 @@ class _InitPageState extends State<InitPage> {
                 onPressed: () => KazumiDialog.dismiss(popWith: false),
                 child: Text(
                   '稍后再说',
-                  style:
-                      TextStyle(color: Theme.of(context).colorScheme.outline),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
                 ),
               ),
               TextButton(
@@ -158,8 +167,9 @@ class _InitPageState extends State<InitPage> {
 
   Future<void> _webDavInit() async {
     bool webDavEnable = await GStorage.getSetting(SettingsKeys.webDavEnable);
-    bool webDavEnableHistory =
-        await GStorage.getSetting(SettingsKeys.webDavEnableHistory);
+    bool webDavEnableHistory = await GStorage.getSetting(
+      SettingsKeys.webDavEnableHistory,
+    );
     if (webDavEnable) {
       var webDav = WebDav();
       KazumiLogger().i('WebDav: Starting WebDav initialization');
@@ -222,14 +232,16 @@ class _InitPageState extends State<InitPage> {
             child: AlertDialog(
               title: const Text('X11环境检测'),
               content: const Text(
-                  '检测到您当前运行在X11环境下，Kazumi在X11环境下可能出现性能问题或界面异常，建议切换到Wayland以获得更好的体验。您是否希望在X11下继续使用Kazumi？'),
+                '检测到您当前运行在X11环境下，Kazumi在X11环境下可能出现性能问题或界面异常，建议切换到Wayland以获得更好的体验。您是否希望在X11下继续使用Kazumi？',
+              ),
               actions: [
                 TextButton(
                   onPressed: AppExit.quit,
                   child: Text(
                     '退出',
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.outline),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.outline,
+                    ),
                   ),
                 ),
                 TextButton(
@@ -260,8 +272,10 @@ class _InitPageState extends State<InitPage> {
         actions: [
           TextButton(
             onPressed: () => KazumiDialog.dismiss(popWith: false),
-            child: Text('暂不创建',
-                style: TextStyle(color: Theme.of(context).colorScheme.outline)),
+            child: Text(
+              '暂不创建',
+              style: TextStyle(color: Theme.of(context).colorScheme.outline),
+            ),
           ),
           TextButton(
             onPressed: () => KazumiDialog.dismiss(popWith: true),
@@ -292,8 +306,9 @@ class _InitPageState extends State<InitPage> {
   }
 
   Future<void> _pluginUpdate() async {
-    final checkOnStartup =
-        GStorage.getSetting(SettingsKeys.checkPluginUpdateOnStartup);
+    final checkOnStartup = GStorage.getSetting(
+      SettingsKeys.checkPluginUpdateOnStartup,
+    );
     late final int count;
     try {
       count = await pluginsController.checkPluginUpdatesOnStartup(

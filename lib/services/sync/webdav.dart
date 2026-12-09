@@ -9,6 +9,7 @@ import 'package:webdav_client/webdav_client.dart' as webdav;
 import 'package:path_provider/path_provider.dart';
 import 'package:kazumi/modules/history/history_sync.dart';
 import 'package:kazumi/modules/danmaku/danmaku_shield_sync.dart';
+import 'package:kazumi/modules/collect/adult_bgm_assoc_merge.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
@@ -121,6 +122,26 @@ class WebDavPublishFailureRecord {
 
   /// 锁类失败的持有者 deviceId（取自异常 details['holder']，可能为空）。
   final String? holderDeviceId;
+}
+
+/// [my新增 A4.2 20261209] 远端关联文件存在但结构损坏 — 中止本次同步专用
+/// 异常 (禁止按空数据合并后覆盖远端; 不自动修复、不上传)。
+class AdultBgmAssocCorruptException implements Exception {
+  const AdultBgmAssocCorruptException(this.reason);
+  final String reason;
+
+  @override
+  String toString() => 'adultBgmAssoc 远端文件损坏: $reason';
+}
+
+/// [my新增 A4] merge 回调产出: 待发布 payload + 本地应用变更数 (反馈用)。
+class AdultBgmAssocSyncOutcome {
+  const AdultBgmAssocSyncOutcome({
+    required this.payload,
+    required this.appliedChanges,
+  });
+  final String payload;
+  final int appliedChanges;
 }
 
 /// [my修复 F1 20261128] 生产 WebDavPublishOps：基于 webdav_client 原始请求
@@ -366,6 +387,14 @@ class WebDav {
 
   static const String _danmakuAlignmentPath = '$_syncRootPath/danmakuAlignment';
 
+  /// [my新增 A4 20261209] 里番 bgm 关联独立同步通道 (方案C) — 单文件
+  /// `/kazumiSync/adultBgmAssoc.json`, 逐条合并 + 墓碑。
+  static const String _adultBgmAssocPath = '$_syncRootPath/adultBgmAssoc.json';
+
+  bool get isAdultBgmAssocSyncEnabled =>
+      GStorage.getSetting(SettingsKeys.webDavEnable) &&
+      GStorage.getSetting(SettingsKeys.webDavEnableAdultBgmAssocSync);
+
   bool get isDanmakuAlignmentSyncEnabled =>
       GStorage.getSetting(SettingsKeys.webDavEnable) &&
       GStorage.getSetting(SettingsKeys.webDavEnableDanmakuAlignment);
@@ -577,6 +606,75 @@ class WebDav {
     } catch (_) {
       return null;
     }
+  }
+
+  /// [my新增 A4] 里番 bgm 关联同步: 读远端 → merge 回调 (合并 + 本地落地
+  /// + export payload) → 发布。generationConflict 重试 ≤2 (A4.1 每轮
+  /// 重读 + 重合并, 禁止重放旧 payload)。
+  ///
+  /// 读取语义 (A4.2 硬性): 404 = 不存在 → 首次同步, 以空远端初始化;
+  /// 200 + 解析失败 = 损坏 → 抛 [AdultBgmAssocCorruptException] 中止
+  /// (readWithRecoveryFallback 的"恢复点回退"与本通道"损坏即中止"冲突,
+  /// 故改显式三态读, 仍为 1 次请求); 其他状态码 = 读取失败中止。
+  Future<AdultBgmAssocSyncOutcome?> syncAdultBgmAssoc({
+    required Future<AdultBgmAssocSyncOutcome> Function(
+      AdultBgmAssocPayload remote,
+    )
+    merge,
+  }) {
+    return _runWebDavExclusive(() async {
+      if (!isAdultBgmAssocSyncEnabled) return null;
+      if (!initialized) await _init();
+      await _ensureLocalTempDirectory();
+      await _ensureRemoteDirectory(_syncRootPath);
+      final runDirectory = await webDavLocalTempDirectory.createTemp(
+        'adult-bgm-assoc-sync-',
+      );
+      try {
+        AdultBgmAssocSyncOutcome? outcome;
+        for (var attempt = 1; attempt <= 2; attempt++) {
+          final get = await _publishOps().getBytes(_adultBgmAssocPath);
+          AdultBgmAssocPayload remote;
+          if (get.statusCode == 404 || get.bytes == null) {
+            remote = AdultBgmAssocPayload.empty;
+          } else if (get.statusCode == 200) {
+            try {
+              remote = decodeAdultBgmAssocPayload(utf8.decode(get.bytes!));
+            } on AdultBgmAssocPayloadFormatException catch (e) {
+              throw AdultBgmAssocCorruptException(e.reason);
+            } on FormatException catch (e) {
+              throw AdultBgmAssocCorruptException('utf8/json 解码失败 ($e)');
+            }
+          } else {
+            throw Exception('adultBgmAssoc 读取失败 (HTTP ${get.statusCode})');
+          }
+          if (!isAdultBgmAssocSyncEnabled) return null;
+          outcome = await merge(remote);
+          final upload = File('${runDirectory.path}/local.json');
+          await upload.writeAsString(outcome.payload, flush: true);
+          try {
+            await _publishRemoteFile(
+              sourceFilePath: upload.path,
+              destinationPath: _adultBgmAssocPath,
+            );
+            break;
+          } on WebDavPublishException catch (e) {
+            if (e.kind == WebDavPublishFailureKind.generationConflict &&
+                attempt < 2) {
+              KazumiLogger().w(
+                'WebDav: adultBgmAssoc.json 检测到并发发布，重新合并后重走',
+                error: e,
+              );
+              continue; // A4.1: 重读 + 重合并 (merge 回调内重新 export)
+            }
+            rethrow;
+          }
+        }
+        return outcome;
+      } finally {
+        await runDirectory.delete(recursive: true);
+      }
+    });
   }
 
   Future<void> syncDanmakuShield({

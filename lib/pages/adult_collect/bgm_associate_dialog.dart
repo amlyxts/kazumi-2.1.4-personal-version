@@ -38,6 +38,9 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
   final CollectController _collectController = inject<CollectController>();
   String _bgmMatchProgress = '';
 
+  // [my新增 B1] 匹配阈值 (滑条选择即写盘; 初始读存储, 非法值已回退默认)
+  late double _matchThreshold = BgmWebService.readBgmMatchThreshold();
+
   // [my重构] 进度文案集中定义 — 自动/手动各 pass 共用的固定段
   static const _msgMatching = '匹配并同步中…';
 
@@ -85,6 +88,31 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 8),
+            // [my新增 B1] 匹配阈值滑条 (0.50–0.95, 步长 0.05, 选择即写盘;
+            // 歧义双候选分差 < 0.08 仍进手动确认队列)
+            Row(
+              children: [
+                const Text('匹配阈值', style: TextStyle(fontSize: 12)),
+                Expanded(
+                  child: Slider(
+                    value: _matchThreshold,
+                    min: BgmWebService.bgmMatchThresholdMin,
+                    max: BgmWebService.bgmMatchThresholdMax,
+                    divisions: 9,
+                    label: _matchThreshold.toStringAsFixed(2),
+                    onChanged: (v) {
+                      setState(() => _matchThreshold = v);
+                      // 选择即写盘 (Hive put 轻量; 阈值属每设备策略)
+                      GStorage.putSetting(SettingsKeys.bgmMatchThreshold, v);
+                    },
+                  ),
+                ),
+                Text(
+                  _matchThreshold.toStringAsFixed(2),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
             Wrap(
               spacing: 10,
               runSpacing: 8,
@@ -169,14 +197,17 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
   }
 
   /// [my重构] 自动 pass: 逐条搜索 (条目间 1.5s 限速) → 三路相似度取最大
-  /// ≥0.5 → 认证详情 → 关联入库 + POST 同步; 低分/无候选/详情失败 →
-  /// 手动确认队列。返回 (自动关联数, 已同步数, 待手动确认队列)。
+  /// ≥ 阈值 (可配, 默认 0.6, 原 0.5 硬编码) 且无歧义 (双候选分差 < 0.08
+  /// 转手动) → 认证详情 → 关联入库 + POST 同步; 低分/无候选/歧义/详情
+  /// 失败 → 手动确认队列。返回 (自动关联数, 已同步数, 待手动确认队列)。
   Future<(int, int, List<(CollectedBangumi, List<BgmWebSubject>)>)>
   _autoMatchPass(List<CollectedBangumi> unmapped, String token) async {
     var done = 0;
     var synced = 0;
     // [my新增] 自动匹配失败条目 → 手动确认队列
     final manual = <(CollectedBangumi, List<BgmWebSubject>)>[];
+    // [my新增 B1] 阈值每轮读一次 (对话框滑条即时生效)
+    final threshold = BgmWebService.readBgmMatchThreshold();
     var idx = 0;
     for (final c in unmapped) {
       idx++;
@@ -194,28 +225,29 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
         KazumiLogger().i(
           'BgmMatch #$idx: "$title" -> ${cands.length} candidates',
         );
-        BgmWebSubject? best;
-        var bestScore = 0.0;
+        // [my新增 B1] 打分与裁决收口纯函数 (阈值含等号 + 歧义边距)
         final cleanTitle = BgmWebService.cleanSearchTitle(title);
-        for (final cand in cands) {
-          // [my新增] 清洗后标题也参与对比 (尾集数剥除后与系列级
-          // 条目名对齐)
-          final s1 = SkipTimeService.similarity(title, cand.name);
-          final s2 = SkipTimeService.similarity(
-            c.bangumiItem.nameCn,
-            cand.name,
-          );
-          final s3 = SkipTimeService.similarity(cleanTitle, cand.name);
-          final sc = [s1, s2, s3].reduce((a, b) => a > b ? a : b);
-          if (sc > bestScore) {
-            bestScore = sc;
-            best = cand;
-          }
-        }
-        KazumiLogger().i(
-          'BgmMatch #$idx: best=${best?.id} score=${bestScore.toStringAsFixed(2)}',
+        final scores = <double>[
+          for (final cand in cands)
+            BgmWebService.bgmMatchScore(
+              title: title,
+              nameCn: c.bangumiItem.nameCn,
+              cleanTitle: cleanTitle,
+              candidateName: cand.name,
+              similarity: SkipTimeService.similarity,
+            ),
+        ];
+        final decision = BgmWebService.decideBgmMatch(
+          candidates: cands,
+          scores: scores,
+          threshold: threshold,
         );
-        if (best != null && bestScore >= 0.5) {
+        final best = decision.best;
+        KazumiLogger().i(
+          'BgmMatch #$idx: best=${best?.id} score=${decision.bestScore.toStringAsFixed(2)}'
+          ' threshold=$threshold ambiguous=${decision.ambiguous}',
+        );
+        if (decision.auto && best != null) {
           // [my修复] 认证直取: nsfw 条目未认证一律 404,
           // 非认证通道永远关联不上
           final info = await BangumiApi.getBangumiInfoByIDAuth(best.id);
@@ -239,7 +271,12 @@ class _BgmAssociateDialogState extends State<BgmAssociateDialog> {
             manual.add((c, cands));
           }
         } else {
-          // [my新增] 低分/无候选 → 手动确认队列
+          // [my新增] 低分/无候选/歧义 → 手动确认队列
+          if (decision.ambiguous) {
+            KazumiLogger().i(
+              'BgmMatch #$idx: 分差 < ${BgmWebService.bgmMatchAmbiguityMargin} → 手动确认',
+            );
+          }
           manual.add((c, cands));
         }
       } catch (e) {

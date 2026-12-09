@@ -94,4 +94,10 @@ void main() {
     expect(SettingsKeys.settingsSyncExcluded.contains('adultBgmMap'), isTrue,
         reason: '关联漫游改由方案C独立通道负责, 设置同步不再携带');
   });
+
+  test('B1 匹配阈值注册且每设备排除', () {
+    expect(SettingsKeys.byName('bgmMatchThreshold'), isNotNull);
+    expect(SettingsKeys.settingsSyncExcluded.contains('bgmMatchThreshold'), isTrue,
+        reason: '每设备据真实收藏自行调, 不随设置同步漫游');
+  });
 }

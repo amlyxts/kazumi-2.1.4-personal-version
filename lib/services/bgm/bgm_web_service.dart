@@ -32,6 +32,29 @@ class BgmWebSubject {
   final String name; // 页面展示名 (日文原名或中文, 用于相似度匹配)
 }
 
+/// [my新增 B1 20261209] 自动匹配裁决结果 (纯函数 decideBgmMatch 产出)。
+class BgmMatchDecision {
+  const BgmMatchDecision({
+    required this.best,
+    required this.bestScore,
+    required this.runnerUpScore,
+    required this.auto,
+    required this.ambiguous,
+  });
+
+  final BgmWebSubject? best;
+  final double bestScore;
+
+  /// 次优分 (候选不足 2 条时为 0)。
+  final double runnerUpScore;
+
+  /// 达阈值且无歧义 → 自动关联。
+  final bool auto;
+
+  /// 最优/次优分差 < margin → 进手动确认队列 (即使已达阈值)。
+  final bool ambiguous;
+}
+
 /// [A3.3] 关联变更来源 — 同步服务只允许订阅 localUserChange (remoteApplied
 /// 是同步自身落地的回声, 再推送会成环)。
 enum AdultBgmAssocChangeSource { localUserChange, remoteApplied }
@@ -246,6 +269,84 @@ class BgmWebService {
   /// 搜索命中率也拉低相似度。用户实测反馈的 7 条失败里 4 条此模式。
   static String cleanSearchTitle(String raw) =>
       raw.replaceFirst(RegExp(r'[\s　]+\d+$'), '').trim();
+
+  // —— [my新增 B1 20261209] 自动匹配纯逻辑 (阈值可配 + 歧义判定) ——
+
+  /// [B1.2] 歧义边距: 最优与次优分差小于该值 → 即使最优达阈值也进手动
+  /// 确认队列 (防"阈值一降就乱配"); 候选不足 2 条时不适用。
+  static const double bgmMatchAmbiguityMargin = 0.08;
+
+  /// [B1.1] 阈值合法区间与默认值 (0.5 保持旧行为可用; 默认自 0.5 上调
+  /// 0.6 — 0.5 偏低致错配, 用户已确认)。
+  static const double bgmMatchThresholdMin = 0.5;
+  static const double bgmMatchThresholdMax = 0.95;
+  static const double bgmMatchThresholdDefault = 0.6;
+
+  /// [B1.1] 读取阈值 — 存储值 NaN/越界/非数字 → 回退默认 0.6 并记日志
+  /// (不抛错不崩); 合法值原样返回 (判定含等号: score >= threshold)。
+  static double readBgmMatchThreshold() {
+    final raw = GStorage.getSetting(SettingsKeys.bgmMatchThreshold);
+    if (raw.isNaN || raw < bgmMatchThresholdMin || raw > bgmMatchThresholdMax) {
+      KazumiLogger().w(
+        'BgmMatch: 阈值存储值非法 ($raw), 回退默认 $bgmMatchThresholdDefault',
+      );
+      return bgmMatchThresholdDefault;
+    }
+    return raw;
+  }
+
+  /// [B1] 三路相似度打分 (原题/中文名/清洗名 vs 候选名, 取最大) — 纯函数,
+  /// 相似度实现经参数注入 (生产传 SkipTimeService.similarity, 测试可注入
+  /// 替身); 值域 [0.0, 1.0]。
+  static double bgmMatchScore({
+    required String title,
+    required String nameCn,
+    required String cleanTitle,
+    required String candidateName,
+    required double Function(String, String) similarity,
+  }) {
+    var best = 0.0;
+    for (final a in [title, nameCn, cleanTitle]) {
+      final s = similarity(a, candidateName);
+      if (s > best) best = s;
+    }
+    return best;
+  }
+
+  /// 自动匹配裁决结果 (B1): best/bestScore 供展示与关联; auto = 达阈值
+  /// 且无歧义 (候选 ≥2 时要求分差 ≥ margin); ambiguous = 分差不足, 进
+  /// 手动确认队列。candidates 为空 → best null / auto false。
+  static BgmMatchDecision decideBgmMatch({
+    required List<BgmWebSubject> candidates,
+    required List<double> scores,
+    required double threshold,
+  }) {
+    BgmWebSubject? best;
+    var bestScore = 0.0;
+    var runnerUp = 0.0;
+    for (var i = 0; i < candidates.length && i < scores.length; i++) {
+      final s = scores[i];
+      if (s > bestScore) {
+        runnerUp = bestScore;
+        bestScore = s;
+        best = candidates[i];
+      } else if (s > runnerUp) {
+        runnerUp = s;
+      }
+    }
+    final passThreshold = best != null && bestScore >= threshold; // 含等号
+    final ambiguous =
+        best != null &&
+        candidates.length >= 2 &&
+        (bestScore - runnerUp) < bgmMatchAmbiguityMargin;
+    return BgmMatchDecision(
+      best: best,
+      bestScore: bestScore,
+      runnerUpScore: runnerUp,
+      auto: passThreshold && !ambiguous,
+      ambiguous: ambiguous,
+    );
+  }
 
   /// [my新增] 搜索关键词变体派生 — 源站命名多样 (纯名 / 标签 ～副标题～ /
   /// 带量词集数), 单关键词命中实测约五成。派生序: 原始全名 (search 内部

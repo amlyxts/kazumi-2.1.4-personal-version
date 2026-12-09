@@ -751,6 +751,14 @@ class SettingsKeys {
     false,
     group: SettingGroup.sync,
   );
+  // [my新增 B1 20261209] bgm 自动匹配相似度阈值 (默认 0.6, 原 0.5 硬编码
+  // 偏低致错配)。合法区间 [0.5, 0.95]; 非法存储值读取时回退默认。
+  // 每设备策略 (用户据真实收藏自行调), 排除设置同步。
+  static const bgmMatchThreshold = SettingKey<double>(
+    'bgmMatchThreshold',
+    0.6,
+    group: SettingGroup.collect,
+  );
   static const adultBgmAssocSyncUpdatedAt = SettingKey<int>(
     'adultBgmAssocSyncUpdatedAt',
     0,
@@ -1004,6 +1012,7 @@ class SettingsKeys {
     webDavEnableAdultBgmAssocSync,
     adultBgmAssocSyncUpdatedAt,
     adultBgmAssocSyncLastFailure,
+    bgmMatchThreshold,
     showAdultTabs,
     downloadDanmaku,
     downloadDirectory,
@@ -1065,6 +1074,8 @@ class SettingsKeys {
     'webDavEnableAdultBgmAssocSync',
     'adultBgmAssocSyncUpdatedAt',
     'adultBgmAssocSyncLastFailure',
+    // [my新增 B1] 匹配阈值每设备策略 (用户据真实收藏自行调), 不同步
+    'bgmMatchThreshold',
     // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
     // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
     'showAdultTabs',

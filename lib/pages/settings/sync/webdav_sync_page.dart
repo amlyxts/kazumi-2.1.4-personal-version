@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 
@@ -10,6 +12,7 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/webdav.dart';
 import 'package:kazumi/services/sync/assets_sync_service.dart';
+import 'package:kazumi/services/sync/adult_bgm_assoc_sync_service.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/sync/danmaku_shield_sync_service.dart';
 
@@ -117,6 +120,115 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
     _message = '弹幕屏蔽词已同步';
   });
 
+  /// [my新增 A5 20261209] 手动里番关联同步 (读+合并+落地+发布)。
+  /// 成功/失败都给明确反馈; 失败原因摘要取自白名单脱敏的"最近失败"记录。
+  Future<void> _syncAdultBgmAssoc() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _failed = false;
+      _message = '正在同步里番关联…';
+    });
+    try {
+      final webDav = WebDav();
+      if (!webDav.initialized) {
+        await webDav.init();
+      } else {
+        await webDav.ping();
+      }
+      final applied = await AdultBgmAssocSyncService.instance.syncNow();
+      if (mounted) {
+        _message = '已同步（应用 $applied 条变更）';
+        setState(() {});
+      }
+    } catch (e) {
+      KazumiLogger().w('WebDAV: adult bgm assoc manual sync failed', error: e);
+      if (mounted) {
+        _failed = true;
+        _message = '同步失败：${_assocLastFailureReason()}（详情见下方状态）';
+        setState(() {});
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// [my新增 A2/A5] 首次开启确认 (两项确认缺一不开):
+  /// 设备版本确认 + 数据备份确认 (首次同步自动留档原始 adultBgmMap)。
+  Future<bool> _confirmAssocSyncEnable() async {
+    final confirmed = await KazumiDialog.show<bool>(
+      clickMaskDismiss: false,
+      builder: (context) => AlertDialog(
+        title: const Text('开启里番 bgm 关联同步'),
+        content: const Text(
+          '开启前请确认以下两点：\n\n'
+          '1. 设备版本：两台设备均已升级到含本功能的版本'
+          '（旧版本不识别本通道，其上的关联改动不会进入本同步）；\n\n'
+          '2. 数据备份：首次同步会自动把本地 adultBgmMap 原值备份到'
+          '应用数据目录（adultBgmMap_pre_migration_日期.json），'
+          '之后按"逐条合并"接入云端，已知晓。\n\n'
+          '说明：这是"里番 bgm 关联"的独立同步通道，与 FlareSolverr '
+          '设置无关；解除关联（删除）也会同步到其他设备。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('暂不开启'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('已确认，开启'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  /// [A5] 时间格式化 (yyyy-MM-dd HH:mm); 0/负值 = "无"。
+  String _fmtAssocTime(int ms) {
+    if (ms <= 0) return '无';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)} '
+        '${two(d.hour)}:${two(d.minute)}';
+  }
+
+  /// [A4.4] 最近失败原因 (写入侧已按白名单脱敏: 阶段/错误类型/HTTP 状态码,
+  /// 不含 Cookie/Token/请求头/地址), 展示侧仅取 reason 字段。
+  String _assocLastFailureReason() {
+    final raw = GStorage.getSetting(
+      SettingsKeys.adultBgmAssocSyncLastFailure,
+    ).trim();
+    if (raw.isEmpty) return '未知原因';
+    try {
+      final decoded = jsonDecode(raw);
+      return (decoded['reason'] as String?) ?? '未知原因';
+    } catch (_) {
+      return '未知原因';
+    }
+  }
+
+  /// [A5 硬性] 两个时间独立展示: 上次成功同步 / 最近失败; 从未则"无"。
+  String _assocStatusText() {
+    final okAt = GStorage.getSetting(SettingsKeys.adultBgmAssocSyncUpdatedAt);
+    final raw = GStorage.getSetting(
+      SettingsKeys.adultBgmAssocSyncLastFailure,
+    ).trim();
+    var failText = '无';
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        final ts = (decoded['ts'] as num?)?.toInt() ?? 0;
+        failText =
+            '${_fmtAssocTime(ts)} · ${(decoded['reason'] as String?) ?? ''}';
+      } catch (_) {
+        failText = '记录损坏';
+      }
+    }
+    return '上次成功同步：${_fmtAssocTime(okAt)}\n最近失败：$failText';
+  }
+
   /// [my新增] 修复旧版同步 bug 造成的分区错乱: 合并云端 → 迁回误记
   /// 为表番的源直连条目 → 以本地为准重建云端快照。
   Future<void> _repairCollectSections() async {
@@ -183,6 +295,10 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
     final pluginSync = GStorage.getSetting(SettingsKeys.webDavEnablePluginSync);
     final settingsSync = GStorage.getSetting(
       SettingsKeys.webDavEnableSettingsSync,
+    );
+    // [my新增 A5] 里番 bgm 关联独立开关
+    final assocSync = GStorage.getSetting(
+      SettingsKeys.webDavEnableAdultBgmAssocSync,
     );
     final url = GStorage.getSetting(SettingsKeys.webDavURL).trim();
     final configured = url.isNotEmpty;
@@ -316,6 +432,43 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                     if (mounted) setState(() {});
                   },
                 ),
+                // [my新增 A5 20261209] 里番 bgm 关联独立同步 (方案C)。
+                // 首次开启须完成设备版本+数据备份两项确认; 未确认保持关闭。
+                SettingsTile.switchTile(
+                  leading: Icons.link_rounded,
+                  title: const Text('同步里番 bgm 关联'),
+                  description: const Text(
+                    '独立通道逐条合并，删除也会同步；与 FlareSolverr 设置无关',
+                  ),
+                  initialValue: assocSync,
+                  enabled: enabled && !_busy,
+                  onToggle: (value) async {
+                    final target = value ?? !assocSync;
+                    if (target) {
+                      final confirmed = await _confirmAssocSyncEnable();
+                      if (!confirmed) {
+                        if (mounted) setState(() {});
+                        return; // 未确认保持关闭
+                      }
+                    }
+                    await GStorage.putSetting(
+                      SettingsKeys.webDavEnableAdultBgmAssocSync,
+                      target,
+                    );
+                    if (mounted) setState(() {});
+                    if (target) await _syncAdultBgmAssoc(); // 开启即首推
+                  },
+                ),
+                // [A5 硬性] 上次成功同步 / 最近失败 两个时间独立展示
+                SettingsTile(
+                  leading: Icons.schedule_rounded,
+                  title: const Text('里番关联同步状态'),
+                  description: Text(
+                    _assocStatusText(),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             SettingsSection(
@@ -354,6 +507,15 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
                   ? _syncSettingsNow
                   : null,
               text: '立即同步应用设置',
+              icon: Icons.sync_rounded,
+            ),
+            // [my新增 A5] 手动里番关联同步 (开关关闭时禁用; 关闭态手动点击
+            // 走不到 — 服务侧 syncNow 也会明确抛"未开启", 不静默)
+            StateActionButton.tonal(
+              onPressed: enabled && assocSync && !_busy
+                  ? _syncAdultBgmAssoc
+                  : null,
+              text: '立即同步里番关联',
               icon: Icons.sync_rounded,
             ),
             if (_message != null)

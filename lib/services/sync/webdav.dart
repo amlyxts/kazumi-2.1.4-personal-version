@@ -373,6 +373,8 @@ class WebDav {
       await GStorage.putSetting(SettingsKeys.webDavEnableHistory, false);
       await GStorage.putSetting(SettingsKeys.webDavEnableCollect, false);
       await GStorage.putSetting(SettingsKeys.webDavEnableDanmakuShield, false);
+      // [my新增 A4] 里番 bgm 关联独立通道同属总闸下位开关, 总闸关时清零
+      await GStorage.putSetting(SettingsKeys.webDavEnableAdultBgmAssocSync, false);
     }
     await GStorage.putSetting(SettingsKeys.webDavEnable, enabled);
   }

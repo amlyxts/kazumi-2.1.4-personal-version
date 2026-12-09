@@ -727,10 +727,39 @@ class SettingsKeys {
   );
   // [my新增] 里番区 bgm 关联映射 (JSON: 收藏键 → {bgmId, nameCn, score})
   // bgm API 搜索端点屏蔽 nsfw (合规), 故用网页 cookie 搜索 + 按 ID 直取
+  // [my修改 A2 20261209] 原随设置同步整包漫游 (20261128 注册) 已退役:
+  // 整值覆盖会跨设备互踩 (探查报告 20261208), 改由方案C独立通道
+  // (adultBgmAssoc.json 逐条合并+墓碑) 负责, 本键移入同步排除名单。
   static const adultBgmMap = SettingKey<String>(
     'adultBgmMap',
     '',
     group: SettingGroup.collect,
+  );
+  // [my新增 A2 20261209] 关联墓碑 (JSON: 收藏键 → 解除时刻 ms) — 删除跨
+  // 设备传播的唯一依据; 只随新通道走, 不入设置同步 (排除名单)。
+  static const adultBgmMapTombstones = SettingKey<String>(
+    'adultBgmMapTombstones',
+    '',
+    group: SettingGroup.collect,
+  );
+  // [my新增 A2 20261209] 里番 bgm 关联独立同步通道: 开关 (默认 false,
+  // 首次开启须完成设备版本+数据备份两项确认) / 上次成功同步时间 (仅完整
+  // 成功后更新) / 最近失败记录 ({ts, reason} JSON, 白名单脱敏, 本机键)。
+  // 三键均排除设置同步 (通道状态只属本机+新文件)。
+  static const webDavEnableAdultBgmAssocSync = SettingKey<bool>(
+    'webDavEnableAdultBgmAssocSync',
+    false,
+    group: SettingGroup.sync,
+  );
+  static const adultBgmAssocSyncUpdatedAt = SettingKey<int>(
+    'adultBgmAssocSyncUpdatedAt',
+    0,
+    group: SettingGroup.sync,
+  );
+  static const adultBgmAssocSyncLastFailure = SettingKey<String>(
+    'adultBgmAssocSyncLastFailure',
+    '',
+    group: SettingGroup.sync,
   );
   // [my新增] bgm 同步 nsfw 判定缓存 (认证详情判为非 nsfw 的 bgm id,
   // JSON 数组) — 收藏流不再脱敏 (20261121) 后逐条探测有 API 成本, 本机
@@ -967,12 +996,14 @@ class SettingsKeys {
     webDavSettingsSyncUpdatedAt,
     directSearchPageCache,
     adultRandomPickHistory,
-    // [my修复] 里番 bgm 关联映射补注册同步 (20261128): 映射是 bgm 收藏流
-    // 去重的唯一依据 (assocReverse 反查), 未注册 = 从不跨设备同步 → 新设备
-    // 首跑 bgm 同步时反查落空, 给 PC 已映射去重过的 R18 收藏再建一份
-    // real-id 副本 (iOS 实测里番区成对重复的直接根因)。随设置同步漫游,
-    // 排除名单不含此键。
+    // [my修改 A2 20261209] adultBgmMap 注册保留 (键本体仍被读取侧消费),
+    // 但已移入同步排除名单 — 关联漫游改由方案C独立通道负责 (原 20261128
+    // "随设置同步漫游"注释口径作废, 见键定义处)。
     adultBgmMap,
+    adultBgmMapTombstones,
+    webDavEnableAdultBgmAssocSync,
+    adultBgmAssocSyncUpdatedAt,
+    adultBgmAssocSyncLastFailure,
     showAdultTabs,
     downloadDanmaku,
     downloadDirectory,
@@ -1025,6 +1056,15 @@ class SettingsKeys {
   /// 不存在的代理端点 → 白名单域名全断、全源播放失败 (用户实测, 关代理即
   /// 恢复)。全部移入排除; T2 的"用户点名同步"决定就此推翻。
   static const Set<String> settingsSyncExcluded = {
+    // [my新增 A2 20261209] 里番 bgm 关联: 映射改走方案C独立通道
+    // (adultBgmAssoc.json 逐条合并+墓碑, 开关独立), 设置同步不再携带 —
+    // 整值覆盖跨设备互踩已实证 (探查报告 20261208 §三)。墓碑/同步状态
+    // 三键只属新通道+本机。
+    'adultBgmMap',
+    'adultBgmMapTombstones',
+    'webDavEnableAdultBgmAssocSync',
+    'adultBgmAssocSyncUpdatedAt',
+    'adultBgmAssocSyncLastFailure',
     // [my] 里番内容显隐: 每设备决策 (iOS 基线关/桌面基线开),
     // 同步会互相覆盖; 原隐藏直连历史开关已并入此总闸
     'showAdultTabs',

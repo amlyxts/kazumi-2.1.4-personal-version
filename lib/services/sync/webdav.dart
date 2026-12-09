@@ -635,9 +635,9 @@ class WebDav {
         for (var attempt = 1; attempt <= 2; attempt++) {
           final get = await _publishOps().getBytes(_adultBgmAssocPath);
           AdultBgmAssocPayload remote;
-          if (get.statusCode == 404 || get.bytes == null) {
-            remote = AdultBgmAssocPayload.empty;
-          } else if (get.statusCode == 200) {
+          if (get.statusCode == 404) {
+            remote = AdultBgmAssocPayload.empty; // 不存在 → 首次同步初始化
+          } else if (get.statusCode == 200 && get.bytes != null) {
             try {
               remote = decodeAdultBgmAssocPayload(utf8.decode(get.bytes!));
             } on AdultBgmAssocPayloadFormatException catch (e) {

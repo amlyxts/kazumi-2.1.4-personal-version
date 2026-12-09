@@ -2,7 +2,6 @@
 // A3.1 写入顺序 + 崩溃恢复 / A3.2 applyMerged 幂等 / A3.3 事件分源
 // (防同步回声) / A3.4 读取侧墓碑规则 / A1.1 单调 ts 落地 / 迁移备份。
 // 全部走 GStorage 内存 Hive (setUpAll 临时目录), 零网络。
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -66,17 +65,17 @@ void main() {
     BgmWebService.assocNowMillis = () => DateTime.now().millisecondsSinceEpoch;
   });
 
-  CollectedBangumi _collect(int id) => GStorage.collectibles.get(id)!;
+  CollectedBangumi collectOf(int id) => GStorage.collectibles.get(id)!;
 
   /// 预置里番区收藏 (条目字段双写需要条目存在, 孤儿键 no-op)。
-  Future<void> _seedCollect(int id) async {
+  Future<void> seedCollect(int id) async {
     await GStorage.putCollectible(
       CollectedBangumi(_item(id), DateTime.now(), 2, section: 1),
     );
   }
 
   test('A3 associate 写入单调 ts 并双写条目字段', () async {
-    await _seedCollect(3001);
+    await seedCollect(3001);
     await BgmWebService.associate(
       '3001',
       bgmId: 42,
@@ -87,7 +86,7 @@ void main() {
     );
     final v = BgmWebService.loadMap()['3001']!;
     expect(v['ts'], 1000, reason: '首次写入 ts = now');
-    expect(_collect(3001).bgmAssoc!['ts'], 1000, reason: '双写字段含 ts');
+    expect(collectOf(3001).bgmAssoc!['ts'], 1000, reason: '双写字段含 ts');
   });
 
   test('A1.1 同毫秒先删后关联 → ts 严格递增, 条目存活', () async {
@@ -196,7 +195,7 @@ void main() {
       );
       BgmWebService.resetAssocStateForTest();
       expect(
-        BgmWebService.assocFor(_collect(3101)),
+        BgmWebService.assocFor(collectOf(3101)),
         isNotNull,
         reason: '旧墓碑不得屏蔽 ts 更新的新关联',
       );
@@ -215,7 +214,7 @@ void main() {
         jsonEncode({'3101': 200}),
       );
       BgmWebService.resetAssocStateForTest();
-      expect(BgmWebService.assocFor(_collect(3101)), isNull);
+      expect(BgmWebService.assocFor(collectOf(3101)), isNull);
     },
   );
 
@@ -269,7 +268,7 @@ void main() {
   });
 
   test('A3.1 崩溃恢复·删除只写墓碑: 重启后 assocFor 判删, 合并后条目清除', () async {
-    await _seedCollect(3401);
+    await seedCollect(3401);
     // 正常关联 (e=1000)
     await BgmWebService.associate(
       '3401',
@@ -292,7 +291,7 @@ void main() {
     // 重启 (重建缓存/高水位)
     BgmWebService.resetAssocStateForTest();
     expect(
-      BgmWebService.assocFor(_collect(3401)),
+      BgmWebService.assocFor(collectOf(3401)),
       isNull,
       reason: 't >= e → 删除态, 不产生用户可见的闪烁关联',
     );
@@ -306,14 +305,15 @@ void main() {
     await BgmWebService.applyMerged(merged);
     expect(merged.entries.containsKey('3401'), isFalse);
     final storedRaw =
-        jsonDecode(GStorage.getSetting(SettingsKeys.adultBgmMap) as String)
-            as Map;
-    expect(storedRaw.containsKey('3401'), isFalse, reason: '合并落地后条目从存储清除');
-    expect(_collect(3401).bgmAssoc, isNull, reason: '条目字段同步清空');
+        jsonDecode(GStorage.getSetting(SettingsKeys.adultBgmMap))
+            as Map<dynamic, dynamic>;
+    expect(storedRaw.containsKey('3401'), isFalse,
+        reason: '合并落地后条目从存储清除');
+    expect(collectOf(3401).bgmAssoc, isNull, reason: '条目字段同步清空');
   });
 
   test('A3.1 崩溃恢复·重关联只写条目: 重启后 assocFor 判存 (e > t), 合并后墓碑清除', () async {
-    await _seedCollect(3402);
+    await seedCollect(3402);
     // 先建立关联 + 删除 (墓碑 t=1001)
     await BgmWebService.associate(
       '3402',
@@ -341,7 +341,7 @@ void main() {
     );
     BgmWebService.resetAssocStateForTest();
     expect(
-      BgmWebService.assocFor(_collect(3402)),
+      BgmWebService.assocFor(collectOf(3402)),
       isNotNull,
       reason: 'e > t → 条目存活',
     );
@@ -445,7 +445,7 @@ void main() {
   );
 
   test('A3.2 applyMerged 删除落地: deletedKeys 清条目 bgmAssoc 字段', () async {
-    await _seedCollect(3701);
+    await seedCollect(3701);
     await BgmWebService.associate(
       '3701',
       bgmId: 3,
@@ -454,7 +454,7 @@ void main() {
       score: 1,
       coverUrl: '',
     );
-    expect(_collect(3701).bgmAssoc, isNotNull);
+    expect(collectOf(3701).bgmAssoc, isNotNull);
     final merged = AdultBgmAssocMergeResult(
       entries: {},
       tombstones: {'3701': 1500}, // t >= e (条目 ts=1000) → 删除态成立
@@ -462,7 +462,7 @@ void main() {
       stats: const AdultBgmAssocMergeStats(added: 0, removed: 1, conflicted: 0),
     );
     await BgmWebService.applyMerged(merged);
-    expect(_collect(3701).bgmAssoc, isNull, reason: '删除态条目字段清空 (随收藏同步传播)');
+    expect(collectOf(3701).bgmAssoc, isNull, reason: '删除态条目字段清空 (随收藏同步传播)');
     expect(BgmWebService.loadMap().containsKey('3701'), isFalse);
     expect(BgmWebService.loadTombstones()['3701'], 1500);
   });
